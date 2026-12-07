@@ -1,11 +1,12 @@
 from typing import TypedDict, Literal, NotRequired
 from langgraph.graph import StateGraph, START, END
 from research_agent import run_research, ResearchResult
+from analyst_agent import run_analysis, AnalysisResult
 
 class AgentState(TypedDict):
     query: str
     research: NotRequired[ResearchResult]
-    analysis: NotRequired[str]
+    analysis: NotRequired[AnalysisResult]
 
 
 def supervisor(state: AgentState) -> Literal["research", "analysis", "finish"]:
@@ -37,9 +38,7 @@ def research_agent(state: AgentState):
 def analyst_agent(state: AgentState):
     print("Analyst agent executing.....")
     return {
-        "analysis": (
-            "Preliminary implication: organizations "
-        )
+        "analysis": run_analysis(state["research"])
     }
 
 workflow = StateGraph(AgentState)
