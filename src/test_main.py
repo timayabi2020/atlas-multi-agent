@@ -99,6 +99,7 @@ class WorkflowRoutingTests(unittest.TestCase):
         with (
             patch("main.run_research", return_value=research) as run_research,
             patch("analyst_agent.analysis_model") as analysis_model,
+            patch("builtins.print") as print_message,
         ):
             analysis_model.invoke.return_value = {}
             result = app.invoke({"query": "Test question"})
@@ -107,6 +108,7 @@ class WorkflowRoutingTests(unittest.TestCase):
         self.assertEqual(result["research"], research)
         self.assertEqual(result["analysis"]["status"], "failed")
         self.assertTrue(result["analysis"]["error"])
+        print_message.assert_any_call("Analysis unsuccessful. Ending workflow")
 
 
 if __name__ == "__main__":

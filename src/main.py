@@ -11,7 +11,7 @@ class AgentState(TypedDict):
 
 def supervisor(state: AgentState) -> Literal["research", "analysis", "finish"]:
     """Choose the next step without storing routing decisions in shared state."""
-    if not state.get("research"):
+    if "research" not in state:
         return "research"
     
     if state["research"]["status"] not in (
@@ -21,8 +21,12 @@ def supervisor(state: AgentState) -> Literal["research", "analysis", "finish"]:
         print("Research unsuccessful. Ending workflow")
         return "finish"
     
-    if not state.get("analysis"):
+    if "analysis" not in state:
         return "analysis"
+
+    if state["analysis"]["status"] == "failed":
+        print("Analysis unsuccessful. Ending workflow")
+        return "finish"
     
     return "finish"
 
@@ -59,8 +63,14 @@ for source in (START, "research", "analysis"):
 app = workflow.compile()
 
 if __name__ == "__main__":
-    result = app.invoke({
-        "query": "Analyze AI trends in banking"
-    })
+    # result = app.invoke({
+    #     "query": "Analyze AI trends in banking"
+    # })
 
-    print(result)
+    # print(result)
+
+    for event in app.stream({
+        "query": "Analyze recent AI trends in banking"
+    },
+    stream_mode="updates"):
+        print(event)
