@@ -2,14 +2,16 @@ from typing import TypedDict, Literal, NotRequired
 from langgraph.graph import StateGraph, START, END
 from research_agent import run_research, ResearchResult
 from analyst_agent import run_analysis, AnalysisResult
+from strategy_agent import run_strategy, StrategyResult
 
 class AgentState(TypedDict):
     query: str
     research: NotRequired[ResearchResult]
     analysis: NotRequired[AnalysisResult]
+    strategy: NotRequired[StrategyResult]
 
 
-def supervisor(state: AgentState) -> Literal["research", "analysis", "finish"]:
+def supervisor(state: AgentState) -> Literal["research", "analysis", "strategy", "finish"]:
     """Choose the next step without storing routing decisions in shared state."""
     if "research" not in state:
         return "research"
@@ -26,6 +28,13 @@ def supervisor(state: AgentState) -> Literal["research", "analysis", "finish"]:
 
     if state["analysis"]["status"] == "failed":
         print("Analysis unsuccessful. Ending workflow")
+        return "finish"
+
+    if "strategy" not in state:
+        return "strategy"
+
+    if state["strategy"]["status"] == "failed":
+        print("Strategy unsuccessful. Ending workflow")
         return "finish"
     
     return "finish"
@@ -45,17 +54,27 @@ def analyst_agent(state: AgentState):
         "analysis": run_analysis(state["query"], state["research"])
     }
 
+
+def strategy_agent(state: AgentState):
+    print("Strategy agent executing...")
+    return {
+        "strategy": run_strategy(state["query"], state["research"], state["analysis"])
+    }
+
+
 workflow = StateGraph(AgentState)
 workflow.add_node("research", research_agent)
 workflow.add_node("analysis", analyst_agent)
+workflow.add_node("strategy", strategy_agent)
 
-for source in (START, "research", "analysis"):
+for source in (START, "research", "analysis", "strategy"):
     workflow.add_conditional_edges(
         source,
         supervisor,
         {
             "research": "research",
             "analysis": "analysis",
+            "strategy": "strategy",
             "finish": END
         }
     )
