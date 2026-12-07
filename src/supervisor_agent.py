@@ -1,5 +1,10 @@
 # The supervisor will use an LLM to propose the next action, while deterministic python code will enforce execution rules.
+import json
+
 from typing import TypedDict, Literal
+from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import TypeAdapter
+from research_agent import model
 
 class SupervisorDecision(TypedDict):
     next_agent: Literal[
@@ -53,6 +58,27 @@ reason must be a non-empty string explaining the choice using the supplied statu
 """
 
 
+supervisor_decision_adapter = TypeAdapter(SupervisorDecision)
+supervisor_model = model.with_structured_output(
+    supervisor_decision_adapter.json_schema(),
+    method="json_schema",
+    strict=True,
+)
+
+
 def run_supervisor(context: WorkflowContext) -> SupervisorDecision:
-    """Propose a routing decision from workflow statuses."""
-    raise NotImplementedError("Supervisor model invocation is not implemented yet.")
+    """Return a validated model proposal; execution rules are enforced separately."""
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(
+            content=(
+                "Propose the next action for this workflow context:\n"
+                f"{json.dumps(context, indent=2)}"
+            )
+        ),
+    ]
+    response = supervisor_model.invoke(messages)
+    decision = supervisor_decision_adapter.validate_python(response, strict=True)
+    if not decision["reason"].strip():
+        raise ValueError("Supervisor decision reason must not be empty.")
+    return decision
