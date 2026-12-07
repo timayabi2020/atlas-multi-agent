@@ -3,6 +3,7 @@ from langgraph.graph import StateGraph, START, END
 from research_agent import run_research, ResearchResult
 from analyst_agent import run_analysis, AnalysisResult
 from strategy_agent import run_strategy, StrategyResult
+from supervisor_agent import run_supervisor, WorkflowContext
 
 class AgentState(TypedDict):
     query: str
@@ -12,32 +13,16 @@ class AgentState(TypedDict):
 
 
 def supervisor(state: AgentState) -> Literal["research", "analysis", "strategy", "finish"]:
-    """Choose the next step without storing routing decisions in shared state."""
-    if "research" not in state:
-        return "research"
-    
-    if state["research"]["status"] not in (
-        "completed",
-        "completed_with_search_errors"
-    ):
-        print("Research unsuccessful. Ending workflow")
-        return "finish"
-    
-    if "analysis" not in state:
-        return "analysis"
-
-    if state["analysis"]["status"] == "failed":
-        print("Analysis unsuccessful. Ending workflow")
-        return "finish"
-
-    if "strategy" not in state:
-        return "strategy"
-
-    if state["strategy"]["status"] == "failed":
-        print("Strategy unsuccessful. Ending workflow")
-        return "finish"
-    
-    return "finish"
+    """Route using the guarded supervisor without storing routing state."""
+    context: WorkflowContext = {
+        "query": state["query"],
+        "research_status": state["research"]["status"] if "research" in state else None,
+        "analysis_status": state["analysis"]["status"] if "analysis" in state else None,
+        "strategy_status": state["strategy"]["status"] if "strategy" in state else None,
+    }
+    decision = run_supervisor(context)
+    print(f"Supervisor [{decision['decision_source']}]: {decision['reason']}")
+    return decision["next_agent"]
 
 def research_agent(state: AgentState):
     print("Research agent executing...")

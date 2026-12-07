@@ -1,6 +1,9 @@
 import unittest
 from unittest.mock import patch
 
+import httpx
+from groq import APIConnectionError
+
 from main import app
 from analyst_agent import AnalysisContent, AnalysisResult
 from research_agent import ResearchResult
@@ -9,6 +12,13 @@ from strategy_agent import StrategyContent, StrategyResult
 
 class WorkflowRoutingTests(unittest.TestCase):
     def setUp(self):
+        supervisor_patcher = patch("supervisor_agent.supervisor_model")
+        self.supervisor_model = supervisor_patcher.start()
+        self.addCleanup(supervisor_patcher.stop)
+        self.supervisor_model.invoke.return_value = {
+            "next_agent": "research",
+            "reason": "Research has not run yet.",
+        }
         self.content: AnalysisContent = {
             "key_insights": ["Reported fact: A reported development"],
             "business_implications": [],
@@ -38,6 +48,7 @@ class WorkflowRoutingTests(unittest.TestCase):
     def test_completed_research_runs_analysis_and_strategy(self):
         for status in ("completed", "completed_with_search_errors"):
             with self.subTest(status=status):
+                self.supervisor_model.reset_mock()
                 research: ResearchResult = {
                     "summary": "Research summary",
                     "search_count": 1,
@@ -64,6 +75,7 @@ class WorkflowRoutingTests(unittest.TestCase):
                 self.assertEqual(result["analysis"], self.analysis)
                 self.assertEqual(result["strategy"], self.strategy)
                 self.assertNotIn("next_agent", result)
+                self.assertEqual(self.supervisor_model.invoke.call_count, 4)
 
     def test_unsuccessful_research_ends_without_analysis(self):
         for status in ("failed", "insufficient_evidence"):
@@ -140,7 +152,8 @@ class WorkflowRoutingTests(unittest.TestCase):
         self.assertEqual(result["analysis"]["status"], "failed")
         self.assertTrue(result["analysis"]["error"])
         self.assertNotIn("strategy", result)
-        print_message.assert_any_call("Analysis unsuccessful. Ending workflow")
+        self.assertIn("Analysis failed.", print_message.call_args.args[0])
+        self.assertIn("Supervisor [guardrail]", print_message.call_args.args[0])
 
     def test_existing_analysis_proceeds_directly_to_strategy(self):
         research: ResearchResult = {
@@ -192,7 +205,71 @@ class WorkflowRoutingTests(unittest.TestCase):
         self.assertEqual(result["analysis"], self.analysis)
         self.assertEqual(result["strategy"]["status"], "failed")
         self.assertTrue(result["strategy"]["error"])
-        print_message.assert_any_call("Strategy unsuccessful. Ending workflow")
+        self.assertIn("Strategy failed.", print_message.call_args.args[0])
+        self.assertIn("Supervisor [guardrail]", print_message.call_args.args[0])
+
+    def test_supervisor_receives_stage_statuses_not_full_results(self):
+        self.supervisor_model.invoke.return_value = {
+            "next_agent": "finish",
+            "reason": "All stages completed.",
+        }
+        research: ResearchResult = {
+            "summary": "Research summary",
+            "search_count": 1,
+            "sources": [],
+            "evidence": [],
+            "status": "completed_with_search_errors",
+        }
+        with patch("builtins.print") as print_message:
+            result = app.invoke({
+                "query": "Test question",
+                "research": research,
+                "analysis": self.analysis,
+                "strategy": self.strategy,
+            })
+        self.supervisor_model.invoke.assert_called_once()
+        messages = self.supervisor_model.invoke.call_args.args[0]
+        self.assertEqual(
+            messages[1].content,
+            'Propose the next action for this workflow context:\n'
+            '{\n'
+            '  "query": "Test question",\n'
+            '  "research_status": "completed_with_search_errors",\n'
+            '  "analysis_status": "completed",\n'
+            '  "strategy_status": "completed"\n'
+            '}',
+        )
+        self.assertEqual(result["strategy"], self.strategy)
+        print_message.assert_called_once_with("Supervisor [llm]: All stages completed.")
+
+    def test_workflow_uses_safe_route_when_supervisor_model_fails(self):
+        self.supervisor_model.invoke.side_effect = APIConnectionError(
+            request=httpx.Request("POST", "https://example.com")
+        )
+        research: ResearchResult = {
+            "summary": "Research summary",
+            "search_count": 1,
+            "sources": [],
+            "evidence": [],
+            "status": "completed",
+        }
+        with (
+            patch("main.run_research") as run_research,
+            patch("main.run_analysis") as run_analysis,
+            patch("main.run_strategy", return_value=self.strategy) as run_strategy,
+            patch("builtins.print") as print_message,
+        ):
+            result = app.invoke({
+                "query": "Test question",
+                "research": research,
+                "analysis": self.analysis,
+            })
+        run_research.assert_not_called()
+        run_analysis.assert_not_called()
+        run_strategy.assert_called_once_with("Test question", research, self.analysis)
+        self.assertEqual(result["strategy"], self.strategy)
+        self.assertEqual(self.supervisor_model.invoke.call_count, 2)
+        self.assertIn("Supervisor [fallback]", print_message.call_args.args[0])
 
 
 if __name__ == "__main__":
