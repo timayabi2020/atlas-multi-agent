@@ -8,7 +8,7 @@ from groq import APIError
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import TypeAdapter, ValidationError
-from research_agent import ResearchResult, model
+from research_agent import ResearchResult, model, run_research
 
 class AnalysisContent(TypedDict):
     key_insights: List[str]
@@ -99,3 +99,19 @@ def run_analysis(query: str, research_result: ResearchResult) -> AnalysisResult:
         return _failed_analysis(str(exc))
 
     return {**content, "status": "completed"}
+
+
+# if __name__ == "__main__":
+
+
+#     query = "Analyze recent AI trends in banking"
+
+#     research = run_research(query)
+
+#     analysis = run_analysis(query, research)
+
+#     print("\nRESEARCH RESULTS")
+#     print(json.dumps(research, indent=2))
+
+#     print("\nANALYSIS RESULTS")
+#     print(json.dumps(analysis, indent=2))
