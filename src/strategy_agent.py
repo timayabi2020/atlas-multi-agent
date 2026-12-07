@@ -1,7 +1,13 @@
 # The strategy agent is responsible for strategic recommendations, implementation priorities, success metrics, resource considerations and risk mitigation.
 
+import json
+
 from typing import TypedDict, Literal, NotRequired
-from research_agent import ResearchResult
+from groq import APIError
+from langchain_core.exceptions import OutputParserException
+from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import TypeAdapter, ValidationError
+from research_agent import ResearchResult, model
 from analyst_agent import AnalysisResult
 
 class StrategyContent(TypedDict):
@@ -55,25 +61,53 @@ fields; the application manages execution status and errors separately.
 """
 
 
-def run_strategy(query: str, research_result: ResearchResult, analysis_result: AnalysisResult) -> StrategyResult:
-    """Return strategic recommendations based on research and analysis results."""
-    if research_result["status"] not in ("completed", "completed_with_search_errors"):
-        return {
-            "status": "failed",
-            "error": f"Research status does not support strategy: {research_result['status']}"
-        }
-    if analysis_result["status"] != "completed":
-        return {
-            "status": "failed",
-            "error": f"Analysis status does not support strategy: {analysis_result['status']}"
-        }
+strategy_content_adapter = TypeAdapter(StrategyContent)
+strategy_model = model.with_structured_output(
+    strategy_content_adapter.json_schema(),
+    method="json_schema",
+)
 
-    # Placeholder for actual strategy logic
+
+def _failed_strategy(error: str) -> StrategyResult:
+    print(f"Strategy failed: {error}")
     return {
-        "strategic_recommendations": ["Recommendation 1", "Recommendation 2"],
-        "implementation_priorities": ["Priority 1", "Priority 2"],
-        "success_metrics": ["Metric 1", "Metric 2"],
-        "resource_considerations": ["Resource 1", "Resource 2"],
-        "risk_mitigation": ["Risk 1", "Risk 2"],
-        "status": "completed"
+        "strategic_recommendations": [],
+        "implementation_priorities": [],
+        "success_metrics": [],
+        "resource_considerations": [],
+        "risk_mitigation": [],
+        "status": "failed",
+        "error": error,
     }
+
+
+def run_strategy(query: str, research_result: ResearchResult, analysis_result: AnalysisResult) -> StrategyResult:
+    """Return validated strategy content or an explicit failure."""
+    if research_result["status"] not in ("completed", "completed_with_search_errors"):
+        return _failed_strategy(
+            f"Research status does not support strategy: {research_result['status']}"
+        )
+    if analysis_result["status"] != "completed":
+        return _failed_strategy(
+            f"Analysis status does not support strategy: {analysis_result['status']}"
+        )
+    if not research_result["evidence"]:
+        return _failed_strategy("No research evidence was supplied.")
+
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(
+            content=(
+                f"Original research question: {query}\n\n"
+                f"Research result:\n{json.dumps(research_result, indent=2)}\n\n"
+                f"Analysis result:\n{json.dumps(analysis_result, indent=2)}"
+            )
+        ),
+    ]
+    try:
+        response = strategy_model.invoke(messages)
+        content = strategy_content_adapter.validate_python(response, strict=True)
+    except (APIError, OutputParserException, ValidationError) as exc:
+        return _failed_strategy(str(exc))
+
+    return {**content, "status": "completed"}
