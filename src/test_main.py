@@ -2,20 +2,20 @@ import unittest
 from unittest.mock import patch
 
 from main import app
-from analyst_agent import AnalysisResult
+from analyst_agent import AnalysisContent, AnalysisResult
 from research_agent import ResearchResult
 
 
 class WorkflowRoutingTests(unittest.TestCase):
     def setUp(self):
-        self.analysis: AnalysisResult = {
+        self.content: AnalysisContent = {
             "key_insights": ["Reported fact: A reported development"],
             "business_implications": [],
             "opportunities": [],
             "risks": [],
             "evidence_gaps": ["Only search snippets are available."],
-            "status": "completed",
         }
+        self.analysis: AnalysisResult = {**self.content, "status": "completed"}
 
     def test_completed_research_runs_analysis(self):
         for status in ("completed", "completed_with_search_errors"):
@@ -35,7 +35,7 @@ class WorkflowRoutingTests(unittest.TestCase):
                     patch("main.run_research", return_value=research) as run_research,
                     patch("analyst_agent.analysis_model") as analysis_model,
                 ):
-                    analysis_model.invoke.return_value = self.analysis
+                    analysis_model.invoke.return_value = self.content
                     result = app.invoke({"query": "Test question"})
                 run_research.assert_called_once_with("Test question")
                 analysis_model.invoke.assert_called_once()

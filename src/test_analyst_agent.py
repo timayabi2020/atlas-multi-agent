@@ -7,7 +7,7 @@ from groq import APIConnectionError
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from analyst_agent import AnalysisResult, SYSTEM_PROMPT, run_analysis
+from analyst_agent import AnalysisContent, SYSTEM_PROMPT, run_analysis
 from research_agent import ResearchResult
 
 
@@ -24,18 +24,18 @@ class RunAnalysisTests(unittest.TestCase):
             }],
             "status": "completed",
         }
-        analysis: AnalysisResult = {
+        analysis: AnalysisContent = {
             "key_insights": ["Reported fact: A reported development"],
             "business_implications": [],
             "opportunities": [],
             "risks": [],
             "evidence_gaps": ["Only a search snippet is available."],
-            "status": "completed",
         }
         with patch("analyst_agent.analysis_model") as model:
             model.invoke.return_value = analysis
-            result = run_analysis(research)
-        self.assertEqual(result, analysis)
+            result = run_analysis("Test question", research)
+        self.assertEqual(result, {**analysis, "status": "completed"})
+        self.assertNotIn("error", result)
         model.invoke.assert_called_once()
         messages = model.invoke.call_args.args[0]
         self.assertIsInstance(messages[0], SystemMessage)
@@ -43,6 +43,7 @@ class RunAnalysisTests(unittest.TestCase):
         self.assertIsInstance(messages[1], HumanMessage)
         self.assertEqual(
             messages[1].content,
+            "Original research question: Test question\n\n"
             "Analyze this research result:\n" + json.dumps(research, indent=2),
         )
 
@@ -65,9 +66,8 @@ class RunAnalysisTests(unittest.TestCase):
                 "opportunities": [],
                 "risks": [],
                 "evidence_gaps": [],
-                "status": "completed",
             }
-            result = run_analysis(research)
+            result = run_analysis("Test question", research)
         self.assertEqual(result["status"], "failed")
         self.assertIn("key_insights", result["error"])
         self.assertEqual(result["key_insights"], [])
@@ -83,7 +83,7 @@ class RunAnalysisTests(unittest.TestCase):
                     "status": status,
                 }
                 with patch("analyst_agent.analysis_model") as model:
-                    result = run_analysis(research)
+                    result = run_analysis("Test question", research)
                 model.invoke.assert_not_called()
                 self.assertEqual(result["status"], "failed")
                 self.assertTrue(result["error"])
@@ -108,7 +108,7 @@ class RunAnalysisTests(unittest.TestCase):
             with self.subTest(error=type(error).__name__):
                 with patch("analyst_agent.analysis_model") as model:
                     model.invoke.side_effect = error
-                    result = run_analysis(research)
+                    result = run_analysis("Test question", research)
                 model.invoke.assert_called_once()
                 self.assertEqual(result["status"], "failed")
                 self.assertEqual(result["error"], str(error))
@@ -130,18 +130,17 @@ class RunAnalysisTests(unittest.TestCase):
             }],
             "status": "completed_with_search_errors",
         }
-        analysis: AnalysisResult = {
+        analysis: AnalysisContent = {
             "key_insights": [],
             "business_implications": [],
             "opportunities": [],
             "risks": [],
             "evidence_gaps": ["Search errors limited the research."],
-            "status": "completed",
         }
         with patch("analyst_agent.analysis_model") as model:
             model.invoke.return_value = analysis
-            result = run_analysis(research)
-        self.assertEqual(result, analysis)
+            result = run_analysis("Test question", research)
+        self.assertEqual(result, {**analysis, "status": "completed"})
 
 
 if __name__ == "__main__":

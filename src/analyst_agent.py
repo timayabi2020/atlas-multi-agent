@@ -10,12 +10,14 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import TypeAdapter, ValidationError
 from research_agent import ResearchResult, model
 
-class AnalysisResult(TypedDict):
+class AnalysisContent(TypedDict):
     key_insights: List[str]
     business_implications: List[str]
     opportunities: List[str]
     risks: List[str]
     evidence_gaps: List[str]
+
+class AnalysisResult(AnalysisContent):
     status: Literal["completed", "failed"]
     error: NotRequired[str]
 
@@ -38,24 +40,22 @@ Requirements:
 - Reference only supplied source URLs when attributing claims.
 - Use empty lists when the evidence does not support a category.
 
-Return only a JSON object matching AnalysisResult, without Markdown or extra text:
+Return only a JSON object matching AnalysisContent, without Markdown or extra text:
 {
   "key_insights": ["Reported fact: ...", "Interpretation: ..."],
   "business_implications": ["..."],
   "opportunities": ["..."],
   "risks": ["..."],
-  "evidence_gaps": ["..."],
-  "status": "completed"
+  "evidence_gaps": ["..."]
 }
-All five analysis categories must be lists of strings. The status field must be
-"completed" for a completed analysis. The application handles failures using
-status "failed" and an optional error string.
+All five analysis categories must be lists of strings. Do not return status or
+error fields; the application manages execution status and errors separately.
 """
 
 
-analysis_result_adapter = TypeAdapter(AnalysisResult)
+analysis_content_adapter = TypeAdapter(AnalysisContent)
 analysis_model = model.with_structured_output(
-    analysis_result_adapter.json_schema(),
+    analysis_content_adapter.json_schema(),
     method="json_schema",
 )
 
@@ -73,7 +73,7 @@ def _failed_analysis(error: str) -> AnalysisResult:
     }
 
 
-def run_analysis(research_result: ResearchResult) -> AnalysisResult:
+def run_analysis(query: str, research_result: ResearchResult) -> AnalysisResult:
     """Return validated analysis or an explicit failure without invented insights."""
     if research_result["status"] not in ("completed", "completed_with_search_errors"):
         return _failed_analysis(
@@ -86,6 +86,7 @@ def run_analysis(research_result: ResearchResult) -> AnalysisResult:
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(
             content=(
+                f"Original research question: {query}\n\n"
                 "Analyze this research result:\n"
                 f"{json.dumps(research_result, indent=2)}"
             )
@@ -93,12 +94,8 @@ def run_analysis(research_result: ResearchResult) -> AnalysisResult:
     ]
     try:
         response = analysis_model.invoke(messages)
-        result = analysis_result_adapter.validate_python(response, strict=True)
+        content = analysis_content_adapter.validate_python(response, strict=True)
     except (APIError, OutputParserException, ValidationError) as exc:
         return _failed_analysis(str(exc))
 
-    if result["status"] == "failed":
-        return _failed_analysis(result.get("error") or "The model reported analysis failure.")
-    if "error" in result:
-        return _failed_analysis("The model returned an error with completed status.")
-    return result
+    return {**content, "status": "completed"}

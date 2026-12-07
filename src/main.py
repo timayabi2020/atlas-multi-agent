@@ -38,7 +38,7 @@ def research_agent(state: AgentState):
 def analyst_agent(state: AgentState):
     print("Analyst agent executing.....")
     return {
-        "analysis": run_analysis(state["research"])
+        "analysis": run_analysis(state["query"], state["research"])
     }
 
 workflow = StateGraph(AgentState)
