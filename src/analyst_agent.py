@@ -1,8 +1,12 @@
 # The analyst consumes the research agents output and transforms it into meaningfull business intelligence
 # Analyst result include, key insights, business implications, opportunities, risks and evidence gaps
 
+import json
+
 from typing import TypedDict, List, Literal, NotRequired
-from research_agent import ResearchResult
+from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import TypeAdapter
+from research_agent import ResearchResult, model
 
 class AnalysisResult(TypedDict):
     key_insights: List[str]
@@ -47,14 +51,23 @@ status "failed" and an optional error string.
 """
 
 
-def run_analysis(research_result: ResearchResult) -> AnalysisResult:
-    # Implement the analysis logic here
+analysis_result_adapter = TypeAdapter(AnalysisResult)
+analysis_model = model.with_structured_output(
+    analysis_result_adapter.json_schema(),
+    method="json_schema",
+)
 
-    return AnalysisResult(
-        key_insights=[],
-        business_implications=[],
-        opportunities=[],
-        risks=[],
-        evidence_gaps=[],
-        status="completed"
-    )
+
+def run_analysis(research_result: ResearchResult) -> AnalysisResult:
+    """Analyze the supplied research and validate the structured model output."""
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(
+            content=(
+                "Analyze this research result:\n"
+                f"{json.dumps(research_result, indent=2)}"
+            )
+        ),
+    ]
+    response = analysis_model.invoke(messages)
+    return analysis_result_adapter.validate_python(response, strict=True)
