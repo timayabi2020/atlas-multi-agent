@@ -100,10 +100,23 @@ the application manages execution status and errors separately.
 
 
 strategy_content_adapter = TypeAdapter(StrategyContent)
-strategy_model = model.with_structured_output(
+strategy_model = model.bind(max_tokens=2500).with_structured_output(
     strategy_content_adapter.json_schema(),
     method="json_schema",
 )
+
+def build_strategy_context(query: str, research_result: ResearchResult, analysis_result: AnalysisResult) -> dict:
+    return {
+        "query": query,
+        "evidence": research_result["evidence"],
+        "analysis": {
+            "key_insights": analysis_result["key_insights"],
+            "business_implications": analysis_result["business_implications"],
+            "opportunities": analysis_result["opportunities"],
+            "risks": analysis_result["risks"],
+            "evidence_gaps": analysis_result["evidence_gaps"]
+        }
+    }
 
 
 def _failed_strategy(error: str) -> StrategyResult:
@@ -132,14 +145,12 @@ def run_strategy(query: str, research_result: ResearchResult, analysis_result: A
     if not research_result["evidence"]:
         return _failed_strategy("No research evidence was supplied.")
 
+    context = build_strategy_context(query, research_result, analysis_result)
+
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(
-            content=(
-                f"Original research question: {query}\n\n"
-                f"Research result:\n{json.dumps(research_result, indent=2)}\n\n"
-                f"Analysis result:\n{json.dumps(analysis_result, indent=2)}"
-            )
+            content=json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         ),
     ]
     try:
