@@ -45,6 +45,36 @@ class WorkflowRoutingTests(unittest.TestCase):
         }
         self.strategy: StrategyResult = {**self.strategy_content, "status": "completed"}
 
+    def test_research_only_request_can_finish_without_analysis_or_strategy(self):
+        research: ResearchResult = {
+            "summary": "Research summary",
+            "search_count": 1,
+            "sources": ["https://example.com"],
+            "evidence": [{
+                "url": "https://example.com",
+                "title": "Example",
+                "snippet": "Evidence",
+            }],
+            "status": "completed",
+        }
+        self.supervisor_model.invoke.side_effect = [
+            {"next_agent": "research", "reason": "The query requests research."},
+            {"next_agent": "finish", "reason": "No analysis or strategy was requested."},
+        ]
+        with (
+            patch("main.run_research", return_value=research) as run_research,
+            patch("main.run_analysis") as run_analysis,
+            patch("main.run_strategy") as run_strategy,
+        ):
+            result = app.invoke({"query": "Find recent developments; research only."})
+        run_research.assert_called_once()
+        run_analysis.assert_not_called()
+        run_strategy.assert_not_called()
+        self.assertEqual(result["research"], research)
+        self.assertNotIn("analysis", result)
+        self.assertNotIn("strategy", result)
+        self.assertEqual(self.supervisor_model.invoke.call_count, 2)
+
     def test_completed_research_runs_analysis_and_strategy(self):
         for status in ("completed", "completed_with_search_errors"):
             with self.subTest(status=status):

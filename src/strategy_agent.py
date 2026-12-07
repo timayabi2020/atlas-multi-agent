@@ -1,14 +1,18 @@
 # The strategy agent is responsible for strategic recommendations, implementation priorities, success metrics, resource considerations and risk mitigation.
 
 import json
+import os
 
 from typing import TypedDict, Literal, NotRequired
 from groq import APIError
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import TypeAdapter, ValidationError
-from research_agent import ResearchResult, model
+from research_agent import ResearchResult
 from analyst_agent import AnalysisResult
+from langchain_groq import ChatGroq
+from token_utils import count_tokens
+
 
 class Recommendation(TypedDict):
     title: str
@@ -31,6 +35,8 @@ class StrategyResult(StrategyContent):
     status: Literal["completed", "failed"]
     error: NotRequired[str]
 
+MAX_OUTPUT_TOKENS = 2500
+TPM_LIMIT = 8000
 
 SYSTEM_PROMPT = """
 You are Atlas's Strategy Agent.
@@ -98,9 +104,17 @@ Return exactly these five top-level fields. Do not return status or error fields
 the application manages execution status and errors separately.
 """
 
+strategy_llm = ChatGroq(
+    model=os.getenv(
+        "GROQ_MODEL",
+        "openai/gpt-oss-120b"
+    ),
+    temperature=0,
+    max_tokens=2500
+)
 
 strategy_content_adapter = TypeAdapter(StrategyContent)
-strategy_model = model.bind(max_tokens=2500).with_structured_output(
+strategy_model = strategy_llm.with_structured_output(
     strategy_content_adapter.json_schema(),
     method="json_schema",
 )
@@ -153,6 +167,26 @@ def run_strategy(query: str, research_result: ResearchResult, analysis_result: A
             content=json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         ),
     ]
+
+    prompt_tokens = sum(
+        count_tokens(message.content)
+        for message in messages
+    )
+    schema_tokens = count_tokens(
+        json.dumps(strategy_content_adapter.json_schema())
+    )
+
+    estimated_input = prompt_tokens + schema_tokens
+    estimated_total = estimated_input + MAX_OUTPUT_TOKENS
+    print(f"Strategy prompt tokens: {prompt_tokens}")
+    print(f"Strategy schema tokens: {schema_tokens}")
+    print(f"Estimated input tokens: {estimated_input}")
+    print(f"Generation budget: {MAX_OUTPUT_TOKENS}")
+    print(f"Estimated total budget: {estimated_total}")
+    print(f"Estimated remaining budget: {TPM_LIMIT - estimated_total}")
+
+
+
     try:
         response = strategy_model.invoke(messages)
         content = strategy_content_adapter.validate_python(response, strict=True)

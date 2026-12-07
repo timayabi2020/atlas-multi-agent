@@ -105,14 +105,48 @@ class RunSupervisorTests(unittest.TestCase):
                     }
                     with patch("builtins.print") as print_message:
                         result = validate_decision(context, decision)
-                    self.assertEqual(result["next_agent"], expected)
-                    if destination == expected:
+                    if destination in (expected, "finish"):
                         self.assertEqual(result, {**decision, "decision_source": "llm"})
                         print_message.assert_not_called()
                     else:
+                        self.assertEqual(result["next_agent"], expected)
                         self.assertIn("Deterministic override", result["reason"])
                         self.assertEqual(result["decision_source"], "guardrail")
                         print_message.assert_called_once()
+
+    def test_early_finish_is_accepted_without_consulting_fallback(self):
+        contexts: list[WorkflowContext] = [
+            self.context,
+            {**self.context, "research_status": "completed"},
+            {**self.context, "research_status": "completed_with_search_errors"},
+            {**self.context, "research_status": "completed", "analysis_status": "completed"},
+        ]
+        decision: SupervisorProposal = {
+            "next_agent": "finish",
+            "reason": "No further stage is needed for this query's scope.",
+        }
+        for context in contexts:
+            with self.subTest(context=context):
+                with (
+                    patch("supervisor_agent.supervisor_model") as model,
+                    patch("supervisor_agent.deterministic_fallback") as fallback,
+                    patch("builtins.print") as print_message,
+                ):
+                    model.invoke.return_value = decision
+                    result = run_supervisor(context)
+                self.assertEqual(result, {**decision, "decision_source": "llm"})
+                fallback.assert_not_called()
+                print_message.assert_not_called()
+
+    def test_downstream_failure_prevents_restarting_missing_stage(self):
+        context: WorkflowContext = {**self.context, "analysis_status": "failed"}
+        with patch("builtins.print"):
+            result = validate_decision(
+                context, {"next_agent": "research", "reason": "Start over"}
+            )
+        self.assertEqual(result["next_agent"], "finish")
+        self.assertEqual(result["decision_source"], "guardrail")
+        self.assertEqual(deterministic_fallback(context)["next_agent"], "finish")
 
     def test_model_errors_use_logged_deterministic_fallback(self):
         self.context["research_status"] = "completed"
