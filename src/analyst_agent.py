@@ -48,8 +48,10 @@ Return only a JSON object matching AnalysisContent, without Markdown or extra te
   "risks": ["..."],
   "evidence_gaps": ["..."]
 }
-All five analysis categories must be lists of strings. Do not return status or
-error fields; the application manages execution status and errors separately.
+Return all five fields, using empty lists for categories without evidence.
+Each field must be a flat list of strings: never put lists or objects inside
+these lists, and never merge one category into another. Do not return status
+or error fields; the application manages execution status and errors separately.
 """
 
 
@@ -57,6 +59,7 @@ analysis_content_adapter = TypeAdapter(AnalysisContent)
 analysis_model = model.with_structured_output(
     analysis_content_adapter.json_schema(),
     method="json_schema",
+    strict=True,
 )
 
 

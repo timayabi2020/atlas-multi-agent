@@ -72,6 +72,29 @@ class RunAnalysisTests(unittest.TestCase):
         self.assertIn("key_insights", result["error"])
         self.assertEqual(result["key_insights"], [])
 
+    def test_rejects_nested_implications_and_missing_categories(self):
+        research: ResearchResult = {
+            "summary": "Report",
+            "search_count": 1,
+            "sources": ["https://example.com"],
+            "evidence": [{
+                "url": "https://example.com",
+                "title": "Example",
+                "snippet": "Evidence",
+            }],
+            "status": "completed",
+        }
+        with patch("analyst_agent.analysis_model") as model:
+            model.invoke.return_value = {
+                "key_insights": ["Reported fact: Evidence"],
+                "business_implications": [["An implication", "A different category"]],
+            }
+            result = run_analysis("Test question", research)
+        self.assertEqual(result["status"], "failed")
+        for field in ("business_implications.0", "opportunities", "risks", "evidence_gaps"):
+            self.assertIn(field, result["error"])
+        self.assertEqual(result["business_implications"], [])
+
     def test_unsuitable_research_skips_model(self):
         for status in ("failed", "insufficient_evidence", "completed"):
             with self.subTest(status=status):
