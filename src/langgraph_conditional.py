@@ -13,23 +13,26 @@ class ConditionalState(TypedDict):
     next_action: NotRequired[Literal["multiply_by_2", "multiply_by_3", "add_ten", "finish"]]  
 
 def operation_decider(state: ConditionalState):
-    if state['number'] % 2 == 0:
-        state['next_action'] = "multiply_by_2"
-    else:
-        state['next_action'] = "multiply_by_3"
-    return state
+    return {
+        "next_action": (
+            "multiply_by_2" if state['number'] % 2 == 0 else "multiply_by_3"
+        )
+    }
 
 def multiply_by_2(state: ConditionalState):
-    state['result'] = state['number'] * 2
-    return state
+    return {
+        "result": state['number'] * 2
+    }
 
 def multiply_by_3(state: ConditionalState):
-    state['result'] = state['number'] * 3
-    return state
+    return {
+        "result": state['number'] * 3
+    }
 
 def add_ten(state: ConditionalState):
-    state['result'] += 10
-    return state
+    return {
+        "result": state['result'] + 10
+    }
 
 
 workflow = StateGraph(ConditionalState)
