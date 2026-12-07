@@ -18,11 +18,20 @@ class WorkflowRoutingTests(unittest.TestCase):
         }
         self.analysis: AnalysisResult = {**self.content, "status": "completed"}
         self.strategy_content: StrategyContent = {
-            "strategic_recommendations": ["Validate the reported development."],
-            "implementation_priorities": ["Review primary evidence first."],
-            "success_metrics": ["Track verified claims."],
-            "resource_considerations": ["Assign evidence review responsibilities."],
-            "risk_mitigation": ["Validate before committing resources."],
+            "executive_summary": "Validate evidence before committing resources.",
+            "recommendations": [{
+                "title": "Validate the reported development",
+                "description": "Review primary evidence before making commitments.",
+                "rationale": "Only search snippets are currently available.",
+                "priority": "high",
+                "time_horizon": "short_term",
+                "success_metrics": ["Track verified claims."],
+                "risks": ["The reported development may be unsupported."],
+                "supporting_sources": ["https://example.com"],
+            }],
+            "implementation_considerations": ["Assign evidence review responsibilities."],
+            "assumptions": ["Primary evidence can be obtained."],
+            "limitations": ["Only search snippets are available."],
         }
         self.strategy: StrategyResult = {**self.strategy_content, "status": "completed"}
 

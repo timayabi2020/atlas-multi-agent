@@ -10,9 +10,19 @@ from pydantic import TypeAdapter, ValidationError
 from research_agent import ResearchResult, model
 from analyst_agent import AnalysisResult
 
+class Recommendation(TypedDict):
+    title: str
+    description: str
+    rationale: str
+    priority: Literal["high", "medium", "low"]
+    time_horizon: Literal["short_term", "medium_term", "long_term"]
+    success_metrics: list[str]
+    risks: list[str]
+    supporting_sources: list[str]
+
 class StrategyContent(TypedDict):
     executive_summary: str
-    recommendations: list[str]
+    recommendations: list[Recommendation]
     implementation_considerations: list[str]
     assumptions: list[str]
     limitations: list[str]
@@ -35,7 +45,12 @@ Requirements:
 - Order recommendations from highest to lowest priority based on business value,
   feasibility, and risk. Explain each priority using the supplied evidence;
   identify unknown factors rather than inventing scores or expected returns.
-- Include measurable success metrics in implementation_considerations, explaining
+- Give each recommendation a title, an actionable description, and a rationale
+  linking it to evidence and explaining its priority and feasibility.
+- Set priority to "high", "medium", or "low", and time_horizon to "short_term",
+  "medium_term", or "long_term". Time horizons are proposed sequencing categories,
+  not established deadlines. State scheduling assumptions when timing is uncertain.
+- Include measurable success_metrics in each recommendation, explaining
   what to measure without inventing numerical targets, baselines, or statistics.
   Identify where baseline measurement is needed before setting a target.
 - Distinguish evidence-supported findings from interpretations and proposed actions.
@@ -47,6 +62,9 @@ Requirements:
   Search snippets remain unverified evidence. Flag unsupported claims in
   limitations and make dependent actions conditional on validation.
 - Reference only the supplied source URLs. Do not invent sources, URLs, or citations.
+  Put the URLs supporting each recommendation in its supporting_sources list.
+  Record recommendation-specific risks in its risks list; do not invent risks
+  or evidence to fill either list.
 - Address dependencies, resource needs, and risk mitigation in
   implementation_considerations without inventing budgets, staffing levels,
   organizational capabilities, timelines, or commitments.
@@ -55,15 +73,29 @@ Requirements:
 Return only a JSON object matching StrategyContent, without Markdown or extra text:
 {
   "executive_summary": "...",
-  "recommendations": ["..."],
+  "recommendations": [
+    {
+      "title": "...",
+      "description": "...",
+      "rationale": "...",
+      "priority": "high",
+      "time_horizon": "short_term",
+      "success_metrics": ["..."],
+      "risks": ["..."],
+      "supporting_sources": []
+    }
+  ],
   "implementation_considerations": ["..."],
   "assumptions": ["..."],
   "limitations": ["..."]
 }
-executive_summary must be a string. recommendations, implementation_considerations,
-assumptions, and limitations must be lists of strings. Return exactly these five
-fields. Do not return status or error fields; the application manages execution
-status and errors separately.
+executive_summary must be a string. recommendations must be a list of Recommendation
+objects, each containing exactly the eight fields shown above. title, description,
+and rationale must be strings. priority and time_horizon must use the allowed values.
+success_metrics, risks, and supporting_sources must be lists of strings.
+implementation_considerations, assumptions, and limitations must be lists of strings.
+Return exactly these five top-level fields. Do not return status or error fields;
+the application manages execution status and errors separately.
 """
 
 
@@ -77,7 +109,7 @@ strategy_model = model.with_structured_output(
 def _failed_strategy(error: str) -> StrategyResult:
     print(f"Strategy failed: {error}")
     return {
-        "executive_summary": [],
+        "executive_summary": "",
         "recommendations": [],
         "implementation_considerations": [],
         "assumptions": [],

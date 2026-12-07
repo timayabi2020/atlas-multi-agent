@@ -12,6 +12,7 @@ from analyst_agent import AnalysisResult
 from research_agent import ResearchResult
 from strategy_agent import (
     SYSTEM_PROMPT,
+    Recommendation,
     StrategyContent,
     StrategyResult,
     run_strategy,
@@ -39,12 +40,22 @@ class RunStrategyTests(unittest.TestCase):
             "evidence_gaps": ["Only a search snippet is available."],
             "status": "completed",
         }
-        self.content: StrategyContent = {
-            "strategic_recommendations": ["Validate the reported development."],
-            "implementation_priorities": ["Gather primary evidence first."],
+        self.recommendation: Recommendation = {
+            "title": "Validate the reported development",
+            "description": "Review primary evidence before committing resources.",
+            "rationale": "The research currently contains only a search snippet.",
+            "priority": "high",
+            "time_horizon": "short_term",
             "success_metrics": ["Track the number of verified claims."],
-            "resource_considerations": ["Assign evidence review responsibilities."],
-            "risk_mitigation": ["Avoid commitments until evidence is verified."],
+            "risks": ["The reported development may not be substantiated."],
+            "supporting_sources": ["https://example.com"],
+        }
+        self.content: StrategyContent = {
+            "executive_summary": "Validate the evidence before making commitments.",
+            "recommendations": [self.recommendation],
+            "implementation_considerations": ["Assign evidence review responsibilities."],
+            "assumptions": ["Primary evidence can be obtained."],
+            "limitations": ["Only search snippets are available."],
         }
 
     def test_sends_upstream_results_and_returns_validated_strategy(self):
@@ -66,17 +77,34 @@ class RunStrategyTests(unittest.TestCase):
         )
 
     def test_rejects_invalid_model_content(self):
-        for response in (
-            {**self.content, "success_metrics": "Not a list"},
-            {},
+        for field, response in (
+            ("executive_summary", {**self.content, "executive_summary": []}),
+            ("recommendations", {**self.content, "recommendations": ["Not an object"]}),
+            ("priority", {**self.content, "recommendations": [
+                {**self.recommendation, "priority": "urgent"}
+            ]}),
+            ("time_horizon", {**self.content, "recommendations": [
+                {**self.recommendation, "time_horizon": "tomorrow"}
+            ]}),
+            ("success_metrics", {**self.content, "recommendations": [
+                {**self.recommendation, "success_metrics": "Not a list"}
+            ]}),
+            ("supporting_sources", {**self.content, "recommendations": [
+                {**self.recommendation, "supporting_sources": [123]}
+            ]}),
+            ("title", {**self.content, "recommendations": [
+                {key: value for key, value in self.recommendation.items() if key != "title"}
+            ]}),
+            ("executive_summary", {}),
         ):
             with self.subTest(response=response):
                 with patch("strategy_agent.strategy_model") as model:
                     model.invoke.return_value = response
                     result = run_strategy("Test question", self.research, self.analysis)
                 self.assertEqual(result["status"], "failed")
-                self.assertIn("success_metrics", result["error"])
-                self.assertEqual(result["strategic_recommendations"], [])
+                self.assertIn(field, result["error"])
+                self.assertEqual(result["recommendations"], [])
+                TypeAdapter(StrategyResult).validate_python(result, strict=True)
 
     def test_missing_evidence_skips_model(self):
         self.research["evidence"] = []
@@ -102,8 +130,8 @@ class RunStrategyTests(unittest.TestCase):
                 self.assertEqual(result["status"], "failed")
                 self.assertEqual(result["error"], str(error))
                 print_message.assert_called_once_with(f"Strategy failed: {error}")
-                for category in self.content:
-                    self.assertEqual(result[category], [])
+                for category, value in self.content.items():
+                    self.assertEqual(result[category], "" if isinstance(value, str) else [])
 
     def test_research_with_search_errors_can_still_produce_strategy(self):
         self.research["status"] = "completed_with_search_errors"
