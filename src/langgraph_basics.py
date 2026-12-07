@@ -11,15 +11,15 @@ class MathState(TypedDict):
     next_action: NotRequired[Literal["double_number", "add_ten", "square", "finish"]]
 
 
-def supervisor(state: MathState):
-    if 'doubled' not in state:
-        return {"next_action":"double_number"}
-    if 'added_ten' not in state:
-        return {"next_action":"add_ten"}
+# def supervisor(state: MathState):
+#     if 'doubled' not in state:
+#         return {"next_action":"double_number"}
+#     if 'added_ten' not in state:
+#         return {"next_action":"add_ten"}
 
-    if 'squared' not in state:
-        return {"next_action":"square"}
-    return {"next_action":"finish"}
+#     if 'squared' not in state:
+#         return {"next_action":"square"}
+#     return {"next_action":"finish"}
 
 def double_number(state: MathState):
     state['doubled'] =state['number'] * 2
@@ -42,29 +42,36 @@ def route(state: MathState) -> Literal[
     return state['next_action']
 
 workflow = StateGraph(MathState)
-workflow.add_node("supervisor", supervisor)
+# workflow.add_node("supervisor", supervisor)
 workflow.add_node("double_number", double_number)
 workflow.add_node("add_ten", add_ten)
 workflow.add_node("square", square)
-workflow.add_edge(START, "supervisor")
+# workflow.add_edge(START, "supervisor")
 
-workflow.add_conditional_edges(
-    "supervisor",
-    route,
-    {
-        "double_number": "double_number",
-        "add_ten": "add_ten",
-        "square": "square",
-        "finish": END
-    }
-)
+# workflow.add_conditional_edges(
+#     "supervisor",
+#     route,
+#     {
+#         "double_number": "double_number",
+#         "add_ten": "add_ten",
+#         "square": "square",
+#         "finish": END
+#     }
+# )
 
 
-workflow.add_edge("double_number", "supervisor")
-workflow.add_edge("add_ten", "supervisor")
-workflow.add_edge("square", "supervisor")
+# workflow.add_edge("double_number", "supervisor")
+# workflow.add_edge("add_ten", "supervisor")
+# workflow.add_edge("square", "supervisor")
+
+workflow.add_edge(START, "double_number")
+workflow.add_edge("double_number", "add_ten")
+workflow.add_edge("add_ten", "square")
+workflow.add_edge("square", END)
 app = workflow.compile()
 result = app.invoke({
     "number": 5
 })
 print(result['squared'])
+with open("graph.png", "wb") as f:
+    f.write(app.get_graph().draw_mermaid_png())
