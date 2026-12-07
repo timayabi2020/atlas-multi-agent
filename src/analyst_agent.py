@@ -4,8 +4,10 @@
 import json
 
 from typing import TypedDict, List, Literal, NotRequired
+from groq import APIError
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from research_agent import ResearchResult, model
 
 class AnalysisResult(TypedDict):
@@ -58,8 +60,28 @@ analysis_model = model.with_structured_output(
 )
 
 
+def _failed_analysis(error: str) -> AnalysisResult:
+    print(f"Analysis failed: {error}")
+    return {
+        "key_insights": [],
+        "business_implications": [],
+        "opportunities": [],
+        "risks": [],
+        "evidence_gaps": [],
+        "status": "failed",
+        "error": error,
+    }
+
+
 def run_analysis(research_result: ResearchResult) -> AnalysisResult:
-    """Analyze the supplied research and validate the structured model output."""
+    """Return validated analysis or an explicit failure without invented insights."""
+    if research_result["status"] not in ("completed", "completed_with_search_errors"):
+        return _failed_analysis(
+            f"Research status does not support analysis: {research_result['status']}"
+        )
+    if not research_result["evidence"]:
+        return _failed_analysis("No research evidence was supplied.")
+
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(
@@ -69,5 +91,14 @@ def run_analysis(research_result: ResearchResult) -> AnalysisResult:
             )
         ),
     ]
-    response = analysis_model.invoke(messages)
-    return analysis_result_adapter.validate_python(response, strict=True)
+    try:
+        response = analysis_model.invoke(messages)
+        result = analysis_result_adapter.validate_python(response, strict=True)
+    except (APIError, OutputParserException, ValidationError) as exc:
+        return _failed_analysis(str(exc))
+
+    if result["status"] == "failed":
+        return _failed_analysis(result.get("error") or "The model reported analysis failure.")
+    if "error" in result:
+        return _failed_analysis("The model returned an error with completed status.")
+    return result

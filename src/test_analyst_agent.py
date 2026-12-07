@@ -2,8 +2,10 @@ import json
 import unittest
 from unittest.mock import patch
 
+import httpx
+from groq import APIConnectionError
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import ValidationError
 
 from analyst_agent import AnalysisResult, SYSTEM_PROMPT, run_analysis
 from research_agent import ResearchResult
@@ -49,7 +51,11 @@ class RunAnalysisTests(unittest.TestCase):
             "summary": "Report",
             "search_count": 1,
             "sources": [],
-            "evidence": [],
+            "evidence": [{
+                "url": "https://example.com",
+                "title": "Example",
+                "snippet": "Evidence",
+            }],
             "status": "completed",
         }
         with patch("analyst_agent.analysis_model") as model:
@@ -61,8 +67,81 @@ class RunAnalysisTests(unittest.TestCase):
                 "evidence_gaps": [],
                 "status": "completed",
             }
-            with self.assertRaises(ValidationError):
-                run_analysis(research)
+            result = run_analysis(research)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("key_insights", result["error"])
+        self.assertEqual(result["key_insights"], [])
+
+    def test_unsuitable_research_skips_model(self):
+        for status in ("failed", "insufficient_evidence", "completed"):
+            with self.subTest(status=status):
+                research: ResearchResult = {
+                    "summary": "No usable evidence",
+                    "search_count": 1,
+                    "sources": [],
+                    "evidence": [],
+                    "status": status,
+                }
+                with patch("analyst_agent.analysis_model") as model:
+                    result = run_analysis(research)
+                model.invoke.assert_not_called()
+                self.assertEqual(result["status"], "failed")
+                self.assertTrue(result["error"])
+
+    def test_api_and_parsing_failures_return_failed_results(self):
+        research: ResearchResult = {
+            "summary": "Partial report",
+            "search_count": 2,
+            "sources": ["https://example.com"],
+            "evidence": [{
+                "url": "https://example.com",
+                "title": "Example",
+                "snippet": "Evidence",
+            }],
+            "status": "completed_with_search_errors",
+        }
+        errors = [
+            APIConnectionError(request=httpx.Request("POST", "https://example.com")),
+            OutputParserException("Invalid JSON"),
+        ]
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                with patch("analyst_agent.analysis_model") as model:
+                    model.invoke.side_effect = error
+                    result = run_analysis(research)
+                model.invoke.assert_called_once()
+                self.assertEqual(result["status"], "failed")
+                self.assertEqual(result["error"], str(error))
+                for category in (
+                    "key_insights", "business_implications",
+                    "opportunities", "risks", "evidence_gaps",
+                ):
+                    self.assertEqual(result[category], [])
+
+    def test_partial_research_can_produce_completed_analysis(self):
+        research: ResearchResult = {
+            "summary": "Partial report",
+            "search_count": 2,
+            "sources": ["https://example.com"],
+            "evidence": [{
+                "url": "https://example.com",
+                "title": "Example",
+                "snippet": "Evidence",
+            }],
+            "status": "completed_with_search_errors",
+        }
+        analysis: AnalysisResult = {
+            "key_insights": [],
+            "business_implications": [],
+            "opportunities": [],
+            "risks": [],
+            "evidence_gaps": ["Search errors limited the research."],
+            "status": "completed",
+        }
+        with patch("analyst_agent.analysis_model") as model:
+            model.invoke.return_value = analysis
+            result = run_analysis(research)
+        self.assertEqual(result, analysis)
 
 
 if __name__ == "__main__":
