@@ -2,6 +2,8 @@
 import json
 import os
 
+from typing import TypedDict, Literal, NotRequired
+
 from dotenv import load_dotenv
 from ddgs import DDGS
 
@@ -15,11 +17,25 @@ from langchain_groq import ChatGroq
 from datetime import datetime, timezone
 from groq import BadRequestError
 from pydantic import BaseModel, Field
-from typing import Literal
 
 CURRENT_DATE = datetime.now(timezone.utc).date().isoformat()
 
 load_dotenv()
+
+
+class Evidence(TypedDict):
+    url: str
+    snippet: str
+    title: str
+
+
+class ResearchResult(TypedDict):
+    summary: str
+    search_count: int
+    sources: list[str]
+    evidence: list[Evidence]
+    status: Literal["completed", "completed_with_search_errors", "insufficient_evidence", "failed"]
+    error: NotRequired[str]
 
 
 @tool
@@ -79,7 +95,8 @@ IMPORTANT:
 
 
 
-def run_research(query: str, max_searches: int = 3):
+def run_research(query: str, max_searches: int = 3) -> ResearchResult:
+    """Return a research report with deduplicated evidence and its outcome."""
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=query),
@@ -87,7 +104,7 @@ def run_research(query: str, max_searches: int = 3):
 
     search_count = 0
     search_failed = False
-    collected_evidence = []
+    collected_evidence: list[Evidence] = []
 
     while search_count < max_searches:
         try:
@@ -178,6 +195,7 @@ def run_research(query: str, max_searches: int = 3):
             "summary": "No usable research evidence found.",
             "search_count": search_count,
             "sources": [],
+            "evidence": [],
             "status": "insufficient_evidence",
         }
 
@@ -217,11 +235,14 @@ def run_research(query: str, max_searches: int = 3):
 
     try:
         final_response = model.invoke(report_messages)
+        if not isinstance(final_response.content, str):
+            raise TypeError("Research report content must be a string.")
 
         return {
             "summary": final_response.content,
             "search_count": search_count,
             "sources": list(unique_evidence.keys()),
+            "evidence": evidence,
             "status": (
                 "completed_with_search_errors"
                 if search_failed
@@ -236,15 +257,17 @@ def run_research(query: str, max_searches: int = 3):
             "summary": "Report generation failed.",
             "search_count": search_count,
             "sources": list(unique_evidence.keys()),
+            "evidence": evidence,
             "status": "failed",
             "error": str(exc),
         }
 
 
-if __name__ == "__main__":
-    result = run_research(
-        "Find three recent developments in "
-        "AI agents and their business implications."
-    )
+# if __name__ == "__main__":
+#     result = run_research(
+#         "Find three recent developments in "
+#         "AI agents and their business implications."
+#     )
 
-    print(json.dumps(result, indent=2))
+#     print(json.dumps(result, indent=2))
+

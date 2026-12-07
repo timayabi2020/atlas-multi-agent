@@ -1,20 +1,29 @@
-from typing import TypedDict, Literal
+from typing import TypedDict, Literal, NotRequired
 from langgraph.graph import StateGraph, START, END
-from research_agent import run_research
+from research_agent import run_research, ResearchResult
 
 class AgentState(TypedDict):
     query: str
-    research: str
-    analysis: str
-    next_agent: str
+    research: NotRequired[ResearchResult]
+    analysis: NotRequired[str]
 
 
-def supervisor(state: AgentState):
+def supervisor(state: AgentState) -> Literal["research", "analysis", "finish"]:
+    """Choose the next step without storing routing decisions in shared state."""
     if not state.get("research"):
-        return {"next_agent": "research"}
+        return "research"
+    
+    if state["research"]["status"] not in (
+        "completed",
+        "completed_with_search_errors"
+    ):
+        print("Research unsuccessful. Ending workflow")
+        return "finish"
+    
     if not state.get("analysis"):
-        return {"next_agent": "analysis"}
-    return {"next_agent": "finish"}
+        return "analysis"
+    
+    return "finish"
 
 def research_agent(state: AgentState):
     print("Research agent executing...")
@@ -22,51 +31,37 @@ def research_agent(state: AgentState):
     result = run_research(state["query"])
 
     return {
-        "research": result["summary"]
+        "research": result
     }
 
 def analyst_agent(state: AgentState):
     print("Analyst agent executing.....")
     return {
-        "analysis":{
+        "analysis": (
             "Preliminary implication: organizations "
-            "should evaluate automation opportunities. "
-            "Evidence is still required."
-        }
+        )
     }
 
-def route(state: AgentState) -> Literal[
-    "research",
-    "analysis",
-    "finish"
-]:
-    return state["next_agent"]
-
 workflow = StateGraph(AgentState)
-workflow.add_node("supervisor", supervisor)
 workflow.add_node("research", research_agent)
 workflow.add_node("analysis", analyst_agent)
 
-workflow.add_edge(START, "supervisor")
-workflow.add_conditional_edges(
-    "supervisor",
-    route,
-    {
-        "research": "research",
-        "analysis": "analysis",
-        "finish": END
-    }
-)
-workflow.add_edge("research", "supervisor")
-workflow.add_edge("analysis", "supervisor")
+for source in (START, "research", "analysis"):
+    workflow.add_conditional_edges(
+        source,
+        supervisor,
+        {
+            "research": "research",
+            "analysis": "analysis",
+            "finish": END
+        }
+    )
 
 app = workflow.compile()
 
-result = app.invoke({
-    "query": "Analyze AI trends in banking",
-    "research": "",
-    "analysis": "",
-    "next_agent": ""
-})
+if __name__ == "__main__":
+    result = app.invoke({
+        "query": "Analyze AI trends in banking"
+    })
 
-print(result)
+    print(result)
