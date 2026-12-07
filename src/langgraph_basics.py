@@ -34,12 +34,12 @@ def square(state: MathState):
     state['squared'] = state['added_ten'] ** 2
     return state
 
-def route(state: MathState) -> Literal[
-    "double_number",
-    "add_ten",
-    "square",
-    "finish"]:
-    return state['next_action']
+# def route(state: MathState) -> Literal[
+#     "double_number",
+#     "add_ten",
+#     "square",
+#     "finish"]:
+#     return state['next_action']
 
 workflow = StateGraph(MathState)
 # workflow.add_node("supervisor", supervisor)
