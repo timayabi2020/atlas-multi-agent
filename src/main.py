@@ -87,9 +87,14 @@ if __name__ == "__main__":
     # })
 
     # print(result)
-
+    query = """
+What AI adoption strategy should a commercial
+bank pursue in 2026 to improve operational
+efficiency and customer experience while
+managing regulatory and operational risks?
+"""
     for event in app.stream({
-        "query": "Analyze recent AI trends in banking"
+        "query": query
     },
     stream_mode="updates"):
         print(event)
