@@ -46,3 +46,11 @@ with SqliteSaver.from_conn_string(
         )
     except RuntimeError as e:
         print("Workflow failed:", e)
+
+    snapshot = app.get_state(config)
+    print("Persisted state:", snapshot.values)
+    print("Next node:", snapshot.next)
+    for task in snapshot.tasks:
+        print("Task name:", task.name)
+        print("Task ID:", task.id)
+        print("Error:", task.error)
