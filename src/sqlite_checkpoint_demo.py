@@ -27,22 +27,62 @@ with SqliteSaver.from_conn_string(
 ) as memory:
     app = workflow.compile(checkpointer=memory)
 
-    config = {
+    config_a = {
         "configurable": {
             "thread_id": "session-001"
         }
     
     }
 
-    # result = app.invoke(
+    config_b = {
+        "configurable": {
+            "thread_id": "session-002"
+        }
+    }
+
+    config_c = {
+        "configurable": {
+            "thread_id": "session-003"
+        }
+    }
+
+    # result_a = app.invoke(
     #     {"number": 5},
-    #     config=config
+    #     config=config_a
     # )
+
+    # result_b = app.invoke(
+    #     {"number": 20},
+    #     config=config_b
+    # )
+
+    # result_c = app.invoke(
+    #     {"number": 100},
+    #     config=config_c
+    # )
+
+    assert app.get_state(config_a).values["number"] == 30
+    assert app.get_state(config_b).values["number"] == 60
+    assert app.get_state(config_c).values["number"] == 220
 
     # print(result)
 
-    snapshot = app.get_state(config)
+    # snapshot_a = app.get_state(config_a)
 
-    print("Recovered state:", snapshot.values)
-    print("Next node:", snapshot.next)
-    print("Created at: ", snapshot.created_at)
+    # print("Recovered state:", snapshot_a.values)
+    # print("Next node:", snapshot_a.next)
+    # print("Created at: ", snapshot_a.created_at)
+
+    # Rettrieving without invoking again
+
+    for label, config in [("a", config_a), ("b", config_b), ("c", config_c)]:
+        print(f"\nThread {label} history ")
+        for snapshot in app.get_state_history(config):
+            print("Checkpoint ID:",
+                snapshot.config["configurable"]["checkpoint_id"])
+            print("State:", snapshot.values)
+            print("Next node:", snapshot.next)
+            print("Created at:", snapshot.created_at)
+            print("Step:", snapshot.metadata.get("step"))
+            print("Source:", snapshot.metadata.get("source"))
+            print("-" * 50)
