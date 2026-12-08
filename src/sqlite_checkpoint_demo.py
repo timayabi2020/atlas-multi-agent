@@ -51,6 +51,18 @@ def retrieve_state(thread_id: str):
         }
         return app.get_state(config)
 
+def retrieve_history(thread_id: str):
+    """Load checkpoint history before closing the database connection."""
+    with SqliteSaver.from_conn_string(
+        "checkpoint.db"
+    ) as memory:
+        app = workflow.compile(checkpointer=memory)
+        config = {
+            "configurable": {
+                "thread_id": thread_id
+            }
+        }
+        return list(app.get_state_history(config))
 
 # with SqliteSaver.from_conn_string(
 #     "checkpoint.db"
@@ -123,3 +135,12 @@ if __name__ == "__main__":
 
     assert result.values["number"] == 120
     print(result)
+
+    history = retrieve_history("session-004")
+    for snapshot in history:
+        print("Checkpoint ID:", snapshot.config["configurable"]["checkpoint_id"])
+        print("State:", snapshot.values)
+        print("Next node:", snapshot.next)
+        print("Created at:", snapshot.created_at)
+        print("Step:", snapshot.metadata.get("step"))
+        print("-" * 50)
