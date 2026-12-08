@@ -1,4 +1,5 @@
 from typing import TypedDict
+import sqlite3
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.sqlite import SqliteSaver
 
@@ -63,6 +64,13 @@ def retrieve_history(thread_id: str):
             }
         }
         return list(app.get_state_history(config))
+
+def inspect_database():
+    with sqlite3.connect("checkpoint.db") as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+        tables = cursor.fetchall()
+        return tables
 
 # with SqliteSaver.from_conn_string(
 #     "checkpoint.db"
@@ -144,3 +152,7 @@ if __name__ == "__main__":
         print("Created at:", snapshot.created_at)
         print("Step:", snapshot.metadata.get("step"))
         print("-" * 50)
+
+    inspection = inspect_database()
+    for table in inspection:
+        print("Table:", table[0])
