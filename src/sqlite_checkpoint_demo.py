@@ -22,29 +22,49 @@ workflow.add_edge(START, "increment")
 workflow.add_edge("increment", "multiply")
 workflow.add_edge("multiply", END)
 
+def execute_workflow(thread_id:str, number:int):
+    config = {
+        "configurable": {
+            "thread_id": thread_id
+        }
+    }
+    return app.invoke(
+        {"number": number},
+        config=config
+    )
+
+def retrieve_state(thread_id: str):
+    config = {
+        "configurable": {
+            "thread_id": thread_id
+        }
+    }
+    return app.get_state(config)
+
+
 with SqliteSaver.from_conn_string(
     "checkpoint.db"
 ) as memory:
     app = workflow.compile(checkpointer=memory)
 
-    config_a = {
-        "configurable": {
-            "thread_id": "session-001"
-        }
+    # config_a = {
+    #     "configurable": {
+    #         "thread_id": "session-001"
+    #     }
     
-    }
+    # }
 
-    config_b = {
-        "configurable": {
-            "thread_id": "session-002"
-        }
-    }
+    # config_b = {
+    #     "configurable": {
+    #         "thread_id": "session-002"
+    #     }
+    # }
 
-    config_c = {
-        "configurable": {
-            "thread_id": "session-003"
-        }
-    }
+    # config_c = {
+    #     "configurable": {
+    #         "thread_id": "session-003"
+    #     }
+    # }
 
     # result_a = app.invoke(
     #     {"number": 5},
@@ -61,9 +81,9 @@ with SqliteSaver.from_conn_string(
     #     config=config_c
     # )
 
-    assert app.get_state(config_a).values["number"] == 30
-    assert app.get_state(config_b).values["number"] == 60
-    assert app.get_state(config_c).values["number"] == 220
+    # assert app.get_state(config_a).values["number"] == 30
+    # assert app.get_state(config_b).values["number"] == 60
+    # assert app.get_state(config_c).values["number"] == 220
 
     # print(result)
 
@@ -75,14 +95,20 @@ with SqliteSaver.from_conn_string(
 
     # Rettrieving without invoking again
 
-    for label, config in [("a", config_a), ("b", config_b), ("c", config_c)]:
-        print(f"\nThread {label} history ")
-        for snapshot in app.get_state_history(config):
-            print("Checkpoint ID:",
-                snapshot.config["configurable"]["checkpoint_id"])
-            print("State:", snapshot.values)
-            print("Next node:", snapshot.next)
-            print("Created at:", snapshot.created_at)
-            print("Step:", snapshot.metadata.get("step"))
-            print("Source:", snapshot.metadata.get("source"))
-            print("-" * 50)
+    # for label, config in [("a", config_a), ("b", config_b), ("c", config_c)]:
+    #     print(f"\nThread {label} history ")
+    #     for snapshot in app.get_state_history(config):
+    #         print("Checkpoint ID:",
+    #             snapshot.config["configurable"]["checkpoint_id"])
+    #         print("State:", snapshot.values)
+    #         print("Next node:", snapshot.next)
+    #         print("Created at:", snapshot.created_at)
+    #         print("Step:", snapshot.metadata.get("step"))
+    #         print("Source:", snapshot.metadata.get("source"))
+    #         print("-" * 50)
+
+    execute_workflow("session-004", 50)
+    result = retrieve_state("session-004")
+
+    assert result.values["number"] == 120
+    print(result)
