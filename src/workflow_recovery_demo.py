@@ -33,9 +33,21 @@ with SqliteSaver.from_conn_string(
         }
     }
 
-    result = app.invoke(
+    app.invoke(
         {"number": 5},
         config=config
     )
 
+    #print(result)
+
+    snapshot = app.get_state(config)
+
+    print("Current state:", snapshot.values)
+    print("Next node:", snapshot.next)
+    print("CheckpointID:", snapshot.config["configurable"]["checkpoint_id"])
+
+    result = app.invoke(
+        None,
+        config=config
+    )
     print(result)
