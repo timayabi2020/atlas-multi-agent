@@ -22,32 +22,77 @@ workflow.add_edge(START, "increment")
 workflow.add_edge("increment", "multiply")
 workflow.add_edge("multiply", END)
 
-with SqliteSaver.from_conn_string(
-    "recovery.db"
-) as memory:
-    app = workflow.compile(checkpointer=memory, interrupt_before=["multiply"])
+def execute_workflow(thread_id: str, number: int):
+    with SqliteSaver.from_conn_string(
+        "recovery.db"
+    ) as memory:
+        app = workflow.compile(checkpointer=memory, interrupt_before=["multiply"])
 
-    config = {
-        "configurable": {
-            "thread_id": "session-001"
+        config = {
+            "configurable": {
+                "thread_id": thread_id
+            }
         }
-    }
 
-    app.invoke(
-        {"number": 5},
-        config=config
-    )
+        return app.invoke(
+            {"number": number},
+            config=config
+        )
 
-    #print(result)
 
-    snapshot = app.get_state(config)
+def resume_workflow(thread_id: str):
+    """Open an indepenent connection
+    Resume connection without supplying any input"""
 
-    print("Current state:", snapshot.values)
-    print("Next node:", snapshot.next)
-    print("CheckpointID:", snapshot.config["configurable"]["checkpoint_id"])
+    with SqliteSaver.from_conn_string(
+        "recovery.db"
+    ) as memory:
+        app = workflow.compile(checkpointer=memory, interrupt_before=["multiply"])
 
-    result = app.invoke(
-        None,
-        config=config
-    )
-    print(result)
+        config = {
+            "configurable": {
+                "thread_id": thread_id
+            }
+        }
+
+        return app.invoke(
+            None,
+            config=config
+        )
+
+# with SqliteSaver.from_conn_string(
+#     "recovery.db"
+# ) as memory:
+#     app = workflow.compile(checkpointer=memory, interrupt_before=["multiply"])
+
+#     config = {
+#         "configurable": {
+#             "thread_id": "session-001"
+#         }
+#     }
+
+#     app.invoke(
+#         {"number": 5},
+#         config=config
+#     )
+
+#     #print(result)
+
+#     snapshot = app.get_state(config)
+
+#     print("Current state:", snapshot.values)
+#     print("Next node:", snapshot.next)
+#     print("CheckpointID:", snapshot.config["configurable"]["checkpoint_id"])
+
+#     result = app.invoke(
+#         None,
+#         config=config
+#     )
+#     print(result)
+
+if __name__ == "__main__":
+    result = execute_workflow("recovery-001", 5)
+    assert result["number"] == 15
+
+    result = resume_workflow("recovery-001")
+    assert result["number"] == 30
