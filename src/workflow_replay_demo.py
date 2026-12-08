@@ -119,9 +119,20 @@ if __name__ == "__main__":
     )
     checkpoint_id = target_snapshot.config["configurable"]["checkpoint_id"]
 
+    original_checkpoint_id = (
+        history[0].config["configurable"]["checkpoint_id"]
+    )
     # Replay the workflow from the identified checkpoint
     replay_result = replay_workflow("replay-001", checkpoint_id)
     print(replay_result)
+
+    original_checkpoint = retrieve_checkpoint(
+        "replay-001",
+        original_checkpoint_id
+    )
+
+    assert original_checkpoint.values["number"] == 40
+    assert original_checkpoint.next == ()
 
     # Retrieve specific historical checkpoint
     checkpoint = retrieve_checkpoint("replay-001", checkpoint_id)
@@ -130,11 +141,14 @@ if __name__ == "__main__":
     #Verify its state is 20
     assert checkpoint.values["number"] == 20
 
-    # Replay the checkpoint
-    replay_result = replay_workflow("replay-001", checkpoint_id)
-    print(replay_result)
-
     # Verify the replayed result is 40
     assert replay_result["number"] == 40
+
+    updated_history = retrieve_history("replay-001")
+
+    assert len(updated_history) > len(history)
+
+    print("Original checkpoint count:", len(history))
+    print("Updated checkpoint count:", len(updated_history))
 
     print("Workflow replay completed successfully.")
