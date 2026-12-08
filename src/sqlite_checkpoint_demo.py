@@ -66,11 +66,43 @@ def retrieve_history(thread_id: str):
         return list(app.get_state_history(config))
 
 def inspect_database():
+    # with sqlite3.connect("checkpoint.db") as conn:
+    #     cursor = conn.cursor()
+    #     cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+    #     tables = cursor.fetchall()
+    #     return tables
+
+    """This function should retrieve and display
+    1. Total number of unique threads
+    2. Total number of checkpoints
+    4. Number of checkpoints per thread
+    5. Checkpoint IDs and their parent IDs"""
+
     with sqlite3.connect("checkpoint.db") as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
-        tables = cursor.fetchall()
-        return tables
+
+        # Total number of unique threads
+        cursor.execute("SELECT COUNT(DISTINCT thread_id) FROM checkpoints;")
+        total_threads = cursor.fetchone()[0]
+
+        # Total number of checkpoints
+        cursor.execute("SELECT COUNT(*) FROM checkpoints;")
+        total_checkpoints = cursor.fetchone()[0]
+
+        # Number of checkpoints per thread
+        cursor.execute("SELECT thread_id, COUNT(*) FROM checkpoints GROUP BY thread_id;")
+        checkpoints_per_thread = cursor.fetchall()
+
+        # Checkpoint IDs and their parent IDs
+        cursor.execute("SELECT checkpoint_id, parent_checkpoint_id FROM checkpoints;")
+        checkpoint_ids = cursor.fetchall()
+
+        return {
+            "total_threads": total_threads,
+            "total_checkpoints": total_checkpoints,
+            "checkpoints_per_thread": checkpoints_per_thread,
+            "checkpoint_ids": checkpoint_ids
+        }
 
 # with SqliteSaver.from_conn_string(
 #     "checkpoint.db"
@@ -154,5 +186,12 @@ if __name__ == "__main__":
         print("-" * 50)
 
     inspection = inspect_database()
-    for table in inspection:
-        print("Table:", table[0])
+    print("Database inspection:")
+    print("Total threads:", inspection["total_threads"])
+    print("Total checkpoints:", inspection["total_checkpoints"])
+    print("Checkpoints per thread:")
+    for thread_id, count in inspection["checkpoints_per_thread"]:
+        print(f"  Thread {thread_id}: {count}")
+    print("Checkpoint IDs and their parent IDs:")
+    for checkpoint_id, parent_id in inspection["checkpoint_ids"]:
+        print(f"  Checkpoint ID: {checkpoint_id}, Parent ID: {parent_id}")
