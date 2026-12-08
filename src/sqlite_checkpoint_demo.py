@@ -1,5 +1,6 @@
 from typing import TypedDict
 import sqlite3
+from contextlib import closing
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.sqlite import SqliteSaver
 
@@ -78,7 +79,7 @@ def inspect_database():
     4. Number of checkpoints per thread
     5. Checkpoint IDs and their parent IDs"""
 
-    with sqlite3.connect("checkpoint.db") as conn:
+    with closing(sqlite3.connect("checkpoint.db")) as conn:
         cursor = conn.cursor()
 
         # Total number of unique threads
@@ -195,3 +196,14 @@ if __name__ == "__main__":
     print("Checkpoint IDs and their parent IDs:")
     for checkpoint_id, parent_id in inspection["checkpoint_ids"]:
         print(f"  Checkpoint ID: {checkpoint_id}, Parent ID: {parent_id}")
+
+    sql_counts = dict(inspection["checkpoints_per_thread"])
+    sql_count = sql_counts["session-004"]
+    langgraph_count = len(history)
+
+    assert sql_count == langgraph_count, \
+    "Checkpoint counts do not match"
+
+    print("SQLite checkpoint count:", sql_count)
+    print("LangGraph checkpoint count:", langgraph_count)
+    print("Checkpoint validation passed.")
