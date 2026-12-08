@@ -125,6 +125,7 @@ def fork_workflow(
         return app.update_state(
             checkpoint.config,
             {"number": new_number},
+            as_node="increment"
         )
 
 if __name__ == "__main__":
