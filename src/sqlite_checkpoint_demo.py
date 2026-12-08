@@ -23,29 +23,39 @@ workflow.add_edge("increment", "multiply")
 workflow.add_edge("multiply", END)
 
 def execute_workflow(thread_id:str, number:int):
-    config = {
-        "configurable": {
-            "thread_id": thread_id
+
+    with SqliteSaver.from_conn_string(
+        "checkpoint.db"
+    ) as memory:
+        app = workflow.compile(checkpointer=memory)
+
+        config = {
+            "configurable": {
+                "thread_id": thread_id
+            }
         }
-    }
-    return app.invoke(
-        {"number": number},
-        config=config
-    )
+        return app.invoke(
+            {"number": number},
+            config=config
+        ) 
 
 def retrieve_state(thread_id: str):
-    config = {
-        "configurable": {
-            "thread_id": thread_id
+    with SqliteSaver.from_conn_string(
+        "checkpoint.db"
+    ) as memory:
+        app = workflow.compile(checkpointer=memory)
+        config = {
+            "configurable": {
+                "thread_id": thread_id
+            }
         }
-    }
-    return app.get_state(config)
+        return app.get_state(config)
 
 
-with SqliteSaver.from_conn_string(
-    "checkpoint.db"
-) as memory:
-    app = workflow.compile(checkpointer=memory)
+# with SqliteSaver.from_conn_string(
+#     "checkpoint.db"
+# ) as memory:
+#     app = workflow.compile(checkpointer=memory)
 
     # config_a = {
     #     "configurable": {
@@ -107,6 +117,7 @@ with SqliteSaver.from_conn_string(
     #         print("Source:", snapshot.metadata.get("source"))
     #         print("-" * 50)
 
+if __name__ == "__main__":
     execute_workflow("session-004", 50)
     result = retrieve_state("session-004")
 
