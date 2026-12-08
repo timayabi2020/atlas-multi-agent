@@ -34,9 +34,15 @@ with SqliteSaver.from_conn_string(
     
     }
 
-    result = app.invoke(
-        {"number": 5},
-        config=config
-    )
+    # result = app.invoke(
+    #     {"number": 5},
+    #     config=config
+    # )
 
-    print(result)
+    # print(result)
+
+    snapshot = app.get_state(config)
+
+    print("Recovered state:", snapshot.values)
+    print("Next node:", snapshot.next)
+    print("Created at: ", snapshot.created_at)
