@@ -2,6 +2,8 @@ import sqlite3
 import uuid
 from contextlib import closing
 from typing import TypedDict, NotRequired
+from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.sqlite import SqliteSaver
 
 class PaymentState(TypedDict):
     payment_id: str
@@ -13,10 +15,11 @@ class PaymentState(TypedDict):
 
 PAYMENTS_DB = "payments.db"
 PAYMENT_WORKFLOW_DB = "payment_workflow.db"
+SIMULATE_FAILURE = True
 
 
 def initialize_payments_db() -> None:
-    """Create the transactions table if it does not already exist."""
+    """Create the transactions table once at startup, before payment operations."""
     with closing(sqlite3.connect(PAYMENTS_DB)) as connection:
         with connection:
             connection.execute("""
@@ -35,7 +38,6 @@ def process_payment(
         idempotency_key: str
 ) -> str:
     """Commit a payment once per key, rejecting reuse with different details."""
-    initialize_payments_db()
     with closing(sqlite3.connect(PAYMENTS_DB)) as connection:
         with connection:
             connection.execute(
@@ -64,6 +66,114 @@ def process_payment(
                 )
     return transaction_id
 
+def prepare_payment(state: PaymentState):
+    return {
+        "idempotency_key": f"payment:{state['payment_id']}"
+    }
+
+def payment_node(state: PaymentState):
+
+    transaction_id = process_payment(
+        account_id=state["account_id"],
+        amount=state["amount"],
+        idempotency_key=state["idempotency_key"]
+    )
+
+    if SIMULATE_FAILURE:
+        raise RuntimeError("Simulated failure after payment processing.")
+    
+    return {
+        "transaction_id": transaction_id,
+        "status": "processed"
+    }
+
+def confirm_payment(state: PaymentState):
+    return {"status": "confirmed"}
+
+def execute_workflow(thread_id: str, payment: PaymentState):
+    """Start a payment workflow and persist its progress."""
+    with SqliteSaver.from_conn_string(PAYMENT_WORKFLOW_DB) as memory:
+        app = workflow.compile(checkpointer=memory)
+        config = {"configurable": {"thread_id": thread_id}}
+        return app.invoke(payment, config=config, durability="sync")
+
+
+def inspect_workflow(thread_id: str):
+    """Read the saved state and pending nodes without executing them."""
+    with SqliteSaver.from_conn_string(PAYMENT_WORKFLOW_DB) as memory:
+        app = workflow.compile(checkpointer=memory)
+        config = {"configurable": {"thread_id": thread_id}}
+        return app.get_state(config)
+
+def resume_workflow(thread_id: str):
+    """Resume saved work without submitting a new payment."""
+    with SqliteSaver.from_conn_string(PAYMENT_WORKFLOW_DB) as memory:
+        app = workflow.compile(checkpointer=memory)
+        config = {"configurable": {"thread_id": thread_id}}
+        snapshot = app.get_state(config)
+        if snapshot.created_at is None:
+            raise ValueError(f"No saved workflow was found for thread {thread_id!r}.")
+        return app.invoke(None, config=config, durability="sync")
+
+def get_transactions():
+    """Read committed payment records through a separate connection."""
+    with closing(sqlite3.connect(PAYMENTS_DB)) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(
+            "SELECT transaction_id, idempotency_key, account_id, amount, created_at "
+            "FROM transactions ORDER BY created_at, transaction_id"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+workflow = StateGraph(PaymentState)
+
+workflow.add_node("prepare_payment", prepare_payment)
+workflow.add_node("process_payment", payment_node)
+workflow.add_node("confirm_payment", confirm_payment)
+
+workflow.add_edge("prepare_payment", "process_payment")
+workflow.add_edge("process_payment", "confirm_payment")
+workflow.add_edge(START, "prepare_payment")
+workflow.add_edge("confirm_payment", END)
+
+
 
 if __name__ == "__main__":
     initialize_payments_db()
+    payment_id = str(uuid.uuid4())
+    thread_id = f"payment-demo:{payment_id}"
+    payment: PaymentState = {
+        "payment_id": payment_id,
+        "account_id": "demo-account",
+        "amount": 10000,
+    }
+
+    SIMULATE_FAILURE = True
+    try:
+        execute_workflow(thread_id, payment)
+    except RuntimeError as exc:
+        if str(exc) != "Simulated failure after payment processing.":
+            raise
+        print("Expected demo failure:", exc)
+
+    snapshot = inspect_workflow(thread_id)
+    print("Saved workflow state:", snapshot.values)
+    print("Pending nodes:", snapshot.next)
+    key = f"payment:{payment_id}"
+    before_resume = [
+        row for row in get_transactions() if row["idempotency_key"] == key
+    ]
+    assert len(before_resume) == 1
+    print("Transaction committed before failure:", before_resume[0])
+
+    SIMULATE_FAILURE = False
+    result = resume_workflow(thread_id)
+    print("Resumed workflow result:", result)
+    after_resume = [
+        row for row in get_transactions() if row["idempotency_key"] == key
+    ]
+    assert result["status"] == "confirmed"
+    assert after_resume == before_resume
+    assert result["transaction_id"] == before_resume[0]["transaction_id"]
+    print("Recovery completed with exactly one transaction for this payment.")

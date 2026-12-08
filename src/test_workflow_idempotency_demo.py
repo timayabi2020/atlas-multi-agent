@@ -17,9 +17,14 @@ class InitializePaymentsDbTests(unittest.TestCase):
         database = patch.object(demo, "PAYMENTS_DB", self.database)
         database.start()
         self.addCleanup(database.stop)
+        workflow_database = patch.object(
+            demo, "PAYMENT_WORKFLOW_DB", str(Path(directory.name) / "workflow.db")
+        )
+        workflow_database.start()
+        self.addCleanup(workflow_database.stop)
+        demo.initialize_payments_db()
 
     def test_initialization_creates_table_and_preserves_existing_transactions(self):
-        demo.initialize_payments_db()
         with closing(sqlite3.connect(self.database)) as connection:
             with connection:
                 connection.execute(
@@ -38,7 +43,6 @@ class InitializePaymentsDbTests(unittest.TestCase):
         self.assertIsNotNone(row[4])
 
     def test_transaction_constraints_are_enforced(self):
-        demo.initialize_payments_db()
         with closing(sqlite3.connect(self.database)) as connection:
             connection.execute(
                 "INSERT INTO transactions VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
@@ -60,7 +64,7 @@ class InitializePaymentsDbTests(unittest.TestCase):
                             values,
                         )
 
-    def test_payment_initializes_database_and_commits_before_returning(self):
+    def test_payment_commits_before_returning(self):
         transaction_id = demo.process_payment("account-1", 100, "key-1")
         with closing(sqlite3.connect(self.database)) as connection:
             row = connection.execute(
@@ -110,6 +114,49 @@ class InitializePaymentsDbTests(unittest.TestCase):
         self.assertEqual(len(set(transaction_ids)), 1)
         with closing(sqlite3.connect(self.database)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM transactions").fetchone()[0], 1)
+
+    def test_resume_after_committed_payment_does_not_duplicate_transaction(self):
+        initialization = patch.object(demo, "initialize_payments_db")
+        initialize_payments_db = initialization.start()
+        self.addCleanup(initialization.stop)
+        payment: demo.PaymentState = {
+            "payment_id": "payment-1",
+            "account_id": "account-1",
+            "amount": 100,
+        }
+        with patch.object(demo, "SIMULATE_FAILURE", True):
+            with self.assertRaisesRegex(RuntimeError, "Simulated failure"):
+                demo.execute_workflow("thread-1", payment)
+        transactions = demo.get_transactions()
+        self.assertEqual(len(transactions), 1)
+        snapshot = demo.inspect_workflow("thread-1")
+        self.assertEqual(snapshot.next, ("process_payment",))
+        self.assertEqual(snapshot.values["idempotency_key"], "payment:payment-1")
+        self.assertNotIn("transaction_id", snapshot.values)
+
+        with patch.object(demo, "SIMULATE_FAILURE", False):
+            result = demo.resume_workflow("thread-1")
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(result["transaction_id"], transactions[0]["transaction_id"])
+        self.assertEqual(demo.get_transactions(), transactions)
+        self.assertEqual(demo.inspect_workflow("thread-1").next, ())
+        initialize_payments_db.assert_not_called()
+
+    def test_workflow_completes_without_simulated_failure(self):
+        payment: demo.PaymentState = {
+            "payment_id": "payment-1",
+            "account_id": "account-1",
+            "amount": 100,
+        }
+        with patch.object(demo, "SIMULATE_FAILURE", False):
+            result = demo.execute_workflow("thread-1", payment)
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(len(demo.get_transactions()), 1)
+
+    def test_resume_missing_thread_fails_without_creating_payment(self):
+        with self.assertRaisesRegex(ValueError, "No saved workflow"):
+            demo.resume_workflow("missing-thread")
+        self.assertEqual(demo.get_transactions(), [])
 
 
 if __name__ == "__main__":
