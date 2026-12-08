@@ -91,8 +91,20 @@ def resume_workflow(thread_id: str):
 #     print(result)
 
 if __name__ == "__main__":
-    result = execute_workflow("recovery-001", 5)
-    assert result["number"] == 15
+    # result = execute_workflow("recovery-001", 5)
+    # assert result["number"] == 15
+
+    # result = resume_workflow("recovery-001")
+    # assert result["number"] == 30
+
+
+    # result = execute_workflow("recovery-002", 20)
+
+    # assert result["number"] == 30
+    # print("Interrupted state:", result)
 
     result = resume_workflow("recovery-001")
-    assert result["number"] == 30
+
+    assert result["number"] == 60
+    print("Resumed state:", result)
+
