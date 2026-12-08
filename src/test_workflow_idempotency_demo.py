@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -58,6 +59,57 @@ class InitializePaymentsDbTests(unittest.TestCase):
                             "INSERT INTO transactions VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
                             values,
                         )
+
+    def test_payment_initializes_database_and_commits_before_returning(self):
+        transaction_id = demo.process_payment("account-1", 100, "key-1")
+        with closing(sqlite3.connect(self.database)) as connection:
+            row = connection.execute(
+                "SELECT transaction_id, account_id, amount FROM transactions"
+            ).fetchone()
+        self.assertEqual(row, (transaction_id, "account-1", 100))
+
+    def test_duplicate_payment_returns_original_id_without_another_transaction(self):
+        first = demo.process_payment("account-1", 100, "key-1")
+        second = demo.process_payment("account-1", 100, "key-1")
+        self.assertEqual(first, second)
+        with closing(sqlite3.connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM transactions").fetchone()[0], 1)
+
+    def test_key_reuse_with_different_details_is_rejected(self):
+        transaction_id = demo.process_payment("account-1", 100, "key-1")
+        for account_id, amount in (("account-2", 100), ("account-1", 200)):
+            with self.subTest(account_id=account_id, amount=amount):
+                with self.assertRaisesRegex(ValueError, "different payment details"):
+                    demo.process_payment(account_id, amount, "key-1")
+        with closing(sqlite3.connect(self.database)) as connection:
+            rows = connection.execute(
+                "SELECT transaction_id, account_id, amount FROM transactions"
+            ).fetchall()
+        self.assertEqual(rows, [(transaction_id, "account-1", 100)])
+
+    def test_different_keys_create_distinct_transactions(self):
+        first = demo.process_payment("account-1", 100, "key-1")
+        second = demo.process_payment("account-1", 100, "key-2")
+        self.assertNotEqual(first, second)
+
+    def test_invalid_amount_is_not_saved(self):
+        for amount in (0, -1):
+            with self.subTest(amount=amount):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    demo.process_payment("account-1", amount, "key-1")
+        with closing(sqlite3.connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM transactions").fetchone()[0], 0)
+
+    def test_concurrent_duplicate_requests_create_one_transaction(self):
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futures = [
+                executor.submit(demo.process_payment, "account-1", 100, "key-1")
+                for _ in range(4)
+            ]
+            transaction_ids = [future.result() for future in futures]
+        self.assertEqual(len(set(transaction_ids)), 1)
+        with closing(sqlite3.connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM transactions").fetchone()[0], 1)
 
 
 if __name__ == "__main__":
