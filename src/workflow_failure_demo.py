@@ -2,7 +2,8 @@ from typing import TypedDict
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-SIMULATE_FAILURE = True
+#SIMULATE_FAILURE = True
+SIMULATE_FAILURE = False
 DB_PATH = "failure_recovery.db"
 
 class AgentState(TypedDict):
@@ -40,10 +41,15 @@ with SqliteSaver.from_conn_string(
     }
 
     try:
+        # result = app.invoke(
+        #     {"number": 5},
+        #     config=config
+        # )
         result = app.invoke(
-            {"number": 5},
+            None,
             config=config
         )
+        print(result)
     except RuntimeError as e:
         print("Workflow failed:", e)
 
