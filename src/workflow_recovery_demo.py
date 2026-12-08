@@ -103,7 +103,7 @@ if __name__ == "__main__":
     # assert result["number"] == 30
     # print("Interrupted state:", result)
 
-    result = resume_workflow("recovery-001")
+    result = resume_workflow("recovery-002")
 
     assert result["number"] == 60
     print("Resumed state:", result)
