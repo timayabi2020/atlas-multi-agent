@@ -2,7 +2,7 @@ from typing import TypedDict
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-#SIMULATE_FAILURE = True
+SIMULATE_FAILURE = True
 # SIMULATE_FAILURE = False
 DB_PATH = "failure_recovery.db"
 
@@ -42,13 +42,11 @@ def execute_workflow(thread_id: str, number:int):
             }
         }
 
-        try:
-            return app.invoke(
-                {"number": number},
-                config=config
-            )
-        except RuntimeError as e:
-            print("Workflow failed:", e)
+        
+        return app.invoke(
+            {"number": number},
+            config=config
+        )
 
 def inspect_workflow(thread_id: str):
     with SqliteSaver.from_conn_string(
@@ -76,13 +74,11 @@ def resume_workflow(thread_id: str):
             }
         }
 
-        try:
-            return app.invoke(
-                None,
-                config=config
-            )
-        except RuntimeError as e:
-            print("Workflow failed:", e)
+       
+        return app.invoke(
+            None,
+            config=config
+        )
 
 
 # with SqliteSaver.from_conn_string(
@@ -128,6 +124,15 @@ if __name__ == "__main__":
     snapshot = inspect_workflow("failure-001")
     assert snapshot.values["number"] == 20
     assert snapshot.next == ("multiply",)
+
+    for task in snapshot.tasks:
+        print("Task name:", task.name)
+        print("Task ID:", task.id)
+        print("Error:", task.error)
+
+    assert any(
+    task.name == "multiply" and task.error is not None
+    for task in snapshot.tasks)
 
     # Resume the workflow after failure
     SIMULATE_FAILURE = False
