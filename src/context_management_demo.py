@@ -39,6 +39,13 @@ def chatbot(state: MessagesState):
         state["messages"],
         max_tokens=1500
     )
+
+    metrics = calculate_context_metrics(
+        state["messages"],
+        selected_messages
+    )
+
+    print("Context metrics:", metrics)
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         *selected_messages
