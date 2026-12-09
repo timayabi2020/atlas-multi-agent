@@ -1,11 +1,14 @@
 import argparse
 import os
 import uuid
+from copy import deepcopy
 from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 from langgraph.graph import StateGraph, MessagesState, START, END
-from langchain_core.messages import HumanMessage, AnyMessage, SystemMessage
+from langchain_core.messages import HumanMessage, AIMessage, AnyMessage, SystemMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langchain_core.messages import trim_messages
+from langchain_core.messages.utils import count_tokens_approximately
 
 DB_PATH = "conversations.db"
 MAX_CONTEXT_MESSAGES = 5
@@ -30,13 +33,142 @@ say you do not have enough information. Do not infer either from their question.
 
 def chatbot(state: MessagesState):
 
-    recent_messages = state["messages"][-MAX_CONTEXT_MESSAGES:]  # Keep only the last 5 messages for context
+    #recent_messages = state["messages"][-MAX_CONTEXT_MESSAGES:]  # Keep only the last 5 messages for context
+
+    selected_messages = select_context(
+        state["messages"],
+        max_tokens=1500
+    )
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
-        *recent_messages
+        *selected_messages
     ]
     response = model.invoke(messages)
     return {"messages": [response]}
+
+def select_context(
+        messages: list[AnyMessage],
+        max_tokens: int
+) -> list[AnyMessage]:
+    """Trim history, rejecting a latest human message that exceeds the estimated budget."""
+    _validate_budget(max_tokens, "max_tokens")
+    latest_human = next(
+        (message for message in reversed(messages) if isinstance(message, HumanMessage)),
+        None,
+    )
+    if latest_human is not None:
+        required_tokens = count_tokens_approximately([latest_human])
+        if required_tokens > max_tokens:
+            raise ValueError(
+                f"Latest human message requires approximately {required_tokens} tokens, "
+                f"exceeding the {max_tokens}-token context budget."
+            )
+
+    trimmed_messages = trim_messages(
+        messages,
+        max_tokens=max_tokens,
+        strategy="last",
+        token_counter=count_tokens_approximately,
+        start_on="human",
+        allow_partial=False
+    )
+    _check_latest_human_retained(messages, trimmed_messages)
+    return trimmed_messages
+
+
+def _validate_budget(budget: int, name: str) -> None:
+    if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
+        raise ValueError(f"{name} must be a positive integer.")
+
+
+def _check_latest_human_retained(
+        messages: list[AnyMessage],
+        selected: list[AnyMessage]
+) -> None:
+    latest_human = next(
+        (message for message in reversed(messages) if isinstance(message, HumanMessage)),
+        None,
+    )
+    if latest_human is not None and not any(message is latest_human for message in selected):
+        raise ValueError(
+            "Context selection would drop the latest human message. "
+            "Increase the budget to retain the question and its following messages."
+        )
+
+def calculate_context_metrics(
+        original_messages: list[AnyMessage],
+        selected_messages: list[AnyMessage]
+) -> dict[str, int | float]:
+    """Compare estimated history tokens, excluding the separately added system prompt."""
+    original_message_count = len(original_messages)
+    selected_message_count = len(selected_messages)
+    original_tokens = count_tokens_approximately(original_messages)
+    selected_tokens = count_tokens_approximately(selected_messages)
+    return {
+        "original_tokens": original_tokens,
+        "selected_tokens": selected_tokens,
+        "tokens_saved": original_tokens - selected_tokens,
+        "original_message_count": original_message_count,
+        "selected_message_count": selected_message_count,
+        "reduction_percentage": (original_tokens - selected_tokens) / original_tokens * 100 if original_tokens > 0 else 0
+    }
+
+def select_sliding_window(
+        messages: list[AnyMessage],
+        max_messages: int
+) -> list[AnyMessage]:
+    """Select recent whole messages, starting with a human and retaining the latest question."""
+    _validate_budget(max_messages, "max_messages")
+    selected = trim_messages(
+        messages,
+        max_tokens=max_messages,
+        token_counter=len,
+        strategy="last",
+        start_on="human",
+        allow_partial=False,
+    )
+    _check_latest_human_retained(messages, selected)
+    return selected
+
+
+def run_context_demo() -> None:
+    """Compare both selectors on identical history without making an API request."""
+    messages = [
+        HumanMessage(content="My name is Tim. I am building Atlas.", id="introduction"),
+        AIMessage(content="Hello, Tim.", id="greeting"),
+        HumanMessage(content="Let's discuss testing.", id="testing-question"),
+        AIMessage(content="Start with focused tests.", id="testing-answer"),
+        HumanMessage(content="What should I measure?", id="metrics-question"),
+        AIMessage(content="Measure correctness and latency. " * 20, id="metrics-answer"),
+        HumanMessage(content="What is my name and what am I building?", id="latest-question"),
+    ]
+    original = deepcopy(messages)
+    token_budget = count_tokens_approximately([messages[-1]])
+    selections = {
+        "Sliding window": select_sliding_window(messages, MAX_CONTEXT_MESSAGES),
+        "Token budget": select_context(messages, token_budget),
+    }
+    print(f"Comparing a {MAX_CONTEXT_MESSAGES}-message window with a {token_budget}-token budget.")
+    for label, selected in selections.items():
+        assert messages == original
+        assert isinstance(selected[0], HumanMessage)
+        assert any(message is messages[-1] for message in selected)
+        assert all(any(message is original_message for original_message in messages) for message in selected)
+        assert not any(message.id == "introduction" for message in selected)
+        if label == "Sliding window":
+            assert len(selected) <= MAX_CONTEXT_MESSAGES
+        else:
+            assert count_tokens_approximately(selected) <= token_budget
+        print(f"\n{label}:")
+        for message in selected:
+            print(message.type, ":", message.content)
+        print("Metrics:", calculate_context_metrics(messages, selected))
+
+    print(
+        "\nRecall limitation: the name and Atlas introduction remain in the full history, "
+        "but neither selected context contains them. The model cannot reliably answer "
+        "the latest question from these contexts and should acknowledge missing information."
+    )
 
 def send_message(thread_id: str, message: str) -> str:
     """Send a new turn and return the assistant's text reply."""
@@ -210,6 +342,11 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true", help="Run the thread-isolation demo.")
     mode.add_argument(
+        "--context-demo",
+        action="store_true",
+        help="Compare context strategies and recall limits without calling the model.",
+    )
+    mode.add_argument(
         "--same-user-demo",
         action="store_true",
         help="Demonstrate two independent conversations labelled for the same demo user.",
@@ -235,6 +372,8 @@ if __name__ == "__main__":
         print("Assistant:", reply)
     elif args.demo:
         run_demo()
+    elif args.context_demo:
+        run_context_demo()
     elif args.same_user_demo:
         run_same_user_demo()
     else:
