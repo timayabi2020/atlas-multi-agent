@@ -64,6 +64,45 @@ class PersistentConversationTests(unittest.TestCase):
             self.assertEqual(demo.get_conversation_history("new-thread"), [])
         model.invoke.assert_not_called()
 
+    def test_message_counts_and_isolation_after_every_turn(self):
+        expected = {"thread_a": [], "thread_b": [], "thread_c": []}
+        turns = [
+            ("thread_a", "A first message"),
+            ("thread_b", "B first message"),
+            ("thread_a", "A second message"),
+            ("thread_c", "C first message"),
+            ("thread_b", "B second message"),
+            ("thread_a", "A third message"),
+        ]
+        with patch.object(demo, "model") as model:
+            for thread_id, text in turns:
+                with self.subTest(thread_id=thread_id, text=text):
+                    reply = f"Reply to {text}"
+                    model.invoke.return_value = AIMessage(content=reply)
+                    demo.send_message(thread_id, text)
+
+                    request = model.invoke.call_args.args[0]
+                    self.assertEqual(
+                        [(message.type, message.content) for message in request],
+                        [("system", demo.SYSTEM_PROMPT)]
+                        + expected[thread_id]
+                        + [("human", text)],
+                    )
+                    expected[thread_id].extend([("human", text), ("ai", reply)])
+                    for saved_thread, messages in expected.items():
+                        history = demo.get_conversation_history(saved_thread)
+                        self.assertEqual(len(history), len(messages))
+                        self.assertEqual(
+                            [(message.type, message.content) for message in history],
+                            messages,
+                        )
+
+        self.assertEqual(
+            {thread_id: len(demo.get_conversation_history(thread_id)) for thread_id in expected},
+            {"thread_a": 6, "thread_b": 4, "thread_c": 2},
+        )
+        self.assertEqual(model.invoke.call_count, len(turns))
+
     def test_menu_creates_lists_views_and_resumes_a_conversation(self):
         thread_id = "conversation:test-id"
         with (
