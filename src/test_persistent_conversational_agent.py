@@ -64,6 +64,43 @@ class PersistentConversationTests(unittest.TestCase):
             self.assertEqual(demo.get_conversation_history("new-thread"), [])
         model.invoke.assert_not_called()
 
+    def test_same_user_demo_keeps_conversation_contexts_separate(self):
+        introduction = "My name is Tim. I am a software engineer building Atlas, an AI platform."
+        project = "I am planning a gardening app called Sprout."
+        question = "What is my name and profession, and what am I building?"
+        with (
+            patch.object(demo, "model") as model,
+            patch("builtins.print"),
+        ):
+            model.invoke.side_effect = [
+                AIMessage(content="Hello, Tim."),
+                AIMessage(content="Let's discuss Sprout."),
+                AIMessage(content="You are Tim, a software engineer building Atlas."),
+                AIMessage(content="You are planning Sprout; I do not know your name or profession."),
+            ]
+            demo.run_same_user_demo()
+
+        calls = model.invoke.call_args_list
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(
+            [message.content for message in calls[2].args[0]],
+            [demo.SYSTEM_PROMPT, introduction, "Hello, Tim.", question],
+        )
+        self.assertEqual(
+            [message.content for message in calls[3].args[0]],
+            [demo.SYSTEM_PROMPT, project, "Let's discuss Sprout.", question],
+        )
+        threads = demo.list_conversations()
+        self.assertEqual(len(threads), 2)
+        self.assertTrue(all(thread.startswith("demo-user:") for thread in threads))
+        for thread_id in threads:
+            history = demo.get_conversation_history(thread_id)
+            self.assertEqual(len(history), 4)
+            self.assertEqual(
+                [message.content for message in history if message.type == "human"],
+                [introduction if ":atlas:" in thread_id else project, question],
+            )
+
     def test_message_counts_and_isolation_after_every_turn(self):
         expected = {"thread_a": [], "thread_b": [], "thread_c": []}
         turns = [

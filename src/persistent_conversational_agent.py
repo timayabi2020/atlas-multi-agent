@@ -177,10 +177,40 @@ def run_demo() -> None:
     chat_loop("interactive-001")
 
 
+def run_same_user_demo() -> None:
+    """Demonstrate separate histories for one user using thread labels, not ownership."""
+    user_id = "demo-user"
+    run_id = str(uuid.uuid4())
+    thread_a = f"{user_id}:atlas:{run_id}"
+    thread_b = f"{user_id}:gardening:{run_id}"
+    print(f"\nTwo independent conversations for {user_id}:")
+    question = "What is my name and profession, and what am I building?"
+    for thread_id, text in (
+        (thread_a, "My name is Tim. I am a software engineer building Atlas, an AI platform."),
+        (thread_b, "I am planning a gardening app called Sprout."),
+        (thread_a, question),
+        (thread_b, question),
+    ):
+        reply = send_message(thread_id, text)
+        print(f"\n[{thread_id}] User:", text)
+        print(f"[{thread_id}] Assistant:", reply)
+
+    for thread_id in (thread_a, thread_b):
+        history = get_conversation_history(thread_id)
+        assert len(history) == 4
+        assert [message.type for message in history] == ["human", "ai", "human", "ai"]
+        print_conversation_history(thread_id)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Persistent SQLite conversation demo.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true", help="Run the thread-isolation demo.")
+    mode.add_argument(
+        "--same-user-demo",
+        action="store_true",
+        help="Demonstrate two independent conversations labelled for the same demo user.",
+    )
     mode.add_argument(
         "--resume-thread",
         help="Load an existing conversation and send a new turn without introductions.",
@@ -202,5 +232,7 @@ if __name__ == "__main__":
         print("Assistant:", reply)
     elif args.demo:
         run_demo()
+    elif args.same_user_demo:
+        run_same_user_demo()
     else:
         interactive_menu()
