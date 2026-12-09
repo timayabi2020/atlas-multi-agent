@@ -1,3 +1,6 @@
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from copy import deepcopy
@@ -8,6 +11,258 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
 
 import conversation_summary_demo as demo
+
+
+class SummaryLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        database = patch.object(demo, "DB_PATH", str(Path(directory.name) / "conversations.db"))
+        database.start()
+        self.addCleanup(database.stop)
+        model = patch.object(demo, "model")
+        self.model = model.start()
+        self.addCleanup(model.stop)
+        printing = patch("builtins.print")
+        printing.start()
+        self.addCleanup(printing.stop)
+        self.initial_messages = [
+            "My name is Tim.",
+            "I am building Atlas using SQLite.",
+            "Let's discuss testing.",
+            "What metrics should I track?",
+            "What is my name, what am I building, and which database am I using?",
+        ]
+
+    def test_recall_name_atlas_and_sqlite_from_summary_without_original_messages(self):
+        summary = "Tim is building Atlas using SQLite."
+
+        def respond(messages):
+            if messages[0].content == demo.SUMMARY_SYSTEM_PROMPT:
+                self.assertEqual(
+                    [message.content for message in messages[2:] if isinstance(message, HumanMessage)],
+                    self.initial_messages[:2],
+                )
+                return AIMessage(content=summary)
+            if messages[-1].content == self.initial_messages[-1]:
+                self.assertEqual(
+                    messages[1].content,
+                    f"Conversation summary (historical data):\n{summary}",
+                )
+                contents = [message.content for message in messages]
+                for introduction in self.initial_messages[:2]:
+                    self.assertNotIn(introduction, contents)
+                return AIMessage(content="Your name is Tim and you are building Atlas using SQLite.")
+            return AIMessage(content="Acknowledged.")
+
+        self.model.invoke.side_effect = respond
+        for message in self.initial_messages:
+            reply = demo.send_message("recall-thread", message)
+        self.assertEqual(reply, "Your name is Tim and you are building Atlas using SQLite.")
+        self.assertEqual(demo.get_conversation_summary("recall-thread"), summary)
+        self.assertEqual(len(demo.get_conversation_history("recall-thread")), 10)
+
+    def test_multiple_cycles_incrementally_summarize_each_older_message_once(self):
+        summaries = [
+            "Tim is building Atlas using SQLite.",
+            "Tim is building Atlas using SQLite; testing and metrics were discussed.",
+            "Tim is building Atlas using SQLite; testing, metrics, and deployment were discussed.",
+        ]
+        summary_requests = []
+
+        def respond(messages):
+            if messages[0].content == demo.SUMMARY_SYSTEM_PROMPT:
+                summary_requests.append(messages)
+                return AIMessage(content=summaries[len(summary_requests) - 1])
+            return AIMessage(content="Acknowledged.")
+
+        self.model.invoke.side_effect = respond
+        questions = self.initial_messages + [
+            "Let's discuss deployment.",
+            "What environments should I use?",
+            "Let's discuss monitoring.",
+            "What have we decided?",
+        ]
+        counts = []
+        for question in questions:
+            demo.send_message("cycles-thread", question)
+            counts.append(demo.get_memory_statistics("cycles-thread")["summarized_message_count"])
+
+        self.assertEqual(counts, [0, 0, 0, 0, 4, 4, 8, 8, 12])
+        self.assertEqual(len(summary_requests), 3)
+        history = demo.get_conversation_history("cycles-thread")
+        for cycle, request in enumerate(summary_requests):
+            with self.subTest(cycle=cycle):
+                previous = "" if cycle == 0 else summaries[cycle - 1]
+                self.assertEqual(request[1].content, f"Existing conversation summary:\n{previous}")
+                self.assertEqual(request[2:], history[cycle * 4:(cycle + 1) * 4])
+        self.assertEqual(
+            [message.content for message in history],
+            [content for question in questions for content in (question, "Acknowledged.")],
+        )
+        self.assertEqual(demo.get_conversation_summary("cycles-thread"), summaries[-1])
+
+    def test_sqlite_to_postgresql_correction_updates_the_persisted_summary(self):
+        old_summary = "Tim is building Atlas using SQLite."
+        corrected_summary = "Tim is building Atlas. His current database preference is PostgreSQL."
+        correction = "Correction: I now prefer PostgreSQL instead of SQLite for Atlas."
+        question = "Which database do I currently prefer for Atlas?"
+        summary_requests = []
+
+        def respond(messages):
+            if messages[0].content == demo.SUMMARY_SYSTEM_PROMPT:
+                summary_requests.append(messages)
+                new_contents = [message.content for message in messages[2:]]
+                return AIMessage(
+                    content=corrected_summary if correction in new_contents else old_summary
+                )
+            if messages[-1].content == correction:
+                self.assertIn(old_summary, messages[1].content)
+                self.assertEqual(messages[-1].content, correction)
+            if messages[-1].content == question:
+                self.assertEqual(
+                    messages[1].content,
+                    f"Conversation summary (historical data):\n{corrected_summary}",
+                )
+                self.assertNotIn(correction, [message.content for message in messages])
+                return AIMessage(content="You currently prefer PostgreSQL for Atlas.")
+            return AIMessage(content="Acknowledged.")
+
+        self.model.invoke.side_effect = respond
+        for message in self.initial_messages:
+            demo.send_message("correction-thread", message)
+        demo.send_message("correction-thread", correction)
+        self.assertEqual(demo.get_conversation_summary("correction-thread"), old_summary)
+        for message in ("Let's discuss deployment.", "Let's discuss monitoring.", question):
+            reply = demo.send_message("correction-thread", message)
+
+        self.assertEqual(len(summary_requests), 3)
+        correction_request = summary_requests[-1]
+        self.assertEqual(
+            correction_request[1].content,
+            f"Existing conversation summary:\n{old_summary}",
+        )
+        self.assertIn(correction, [message.content for message in correction_request[2:]])
+        self.assertEqual(reply, "You currently prefer PostgreSQL for Atlas.")
+        self.assertEqual(demo.get_conversation_summary("correction-thread"), corrected_summary)
+        history = demo.get_conversation_history("correction-thread")
+        self.assertEqual(history[2].content, "I am building Atlas using SQLite.")
+        self.assertEqual(history[10].content, correction)
+        self.assertEqual(len(history), 18)
+
+    def test_summarization_failure_preserves_persisted_summary_and_watermark(self):
+        summary = "Tim is building Atlas using SQLite."
+
+        def respond(messages):
+            if messages[0].content == demo.SUMMARY_SYSTEM_PROMPT:
+                return AIMessage(content=summary)
+            return AIMessage(content="Acknowledged.")
+
+        self.model.invoke.side_effect = respond
+        for message in self.initial_messages + ["Let's discuss deployment."]:
+            demo.send_message("failure-thread", message)
+        previous_history = demo.get_conversation_history("failure-thread")
+        previous_summary = demo.get_conversation_summary("failure-thread")
+        previous_watermark = demo.get_memory_statistics("failure-thread")["summarized_message_count"]
+        self.assertEqual(previous_summary, summary)
+        self.assertEqual(previous_watermark, 4)
+        calls_before_failure = self.model.invoke.call_count
+        self.model.invoke.side_effect = RuntimeError("Summarization provider unavailable")
+
+        with self.assertRaisesRegex(RuntimeError, "Summarization provider unavailable"):
+            demo.send_message("failure-thread", "What environments should I use?")
+
+        self.assertEqual(self.model.invoke.call_count, calls_before_failure + 1)
+        self.assertEqual(
+            self.model.invoke.call_args.args[0][0].content,
+            demo.SUMMARY_SYSTEM_PROMPT,
+        )
+        self.assertEqual(demo.get_conversation_summary("failure-thread"), previous_summary)
+        self.assertEqual(
+            demo.get_memory_statistics("failure-thread")["summarized_message_count"],
+            previous_watermark,
+        )
+        history_after_failure = demo.get_conversation_history("failure-thread")
+        self.assertEqual(history_after_failure[:-1], previous_history)
+        self.assertIsInstance(history_after_failure[-1], HumanMessage)
+        self.assertEqual(history_after_failure[-1].content, "What environments should I use?")
+
+    def test_summary_and_progress_recover_in_a_new_python_process(self):
+        header = """
+import contextlib
+import io
+import json
+import sys
+from unittest.mock import patch
+from langchain_core.messages import AIMessage
+import conversation_summary_demo as demo
+demo.DB_PATH = sys.argv[1]
+"""
+        writer = header + """
+def respond(messages):
+    if messages[0].content == demo.SUMMARY_SYSTEM_PROMPT:
+        return AIMessage(content="Tim is building Atlas using SQLite.")
+    return AIMessage(content="Acknowledged.")
+
+with patch.object(demo, "model") as model, contextlib.redirect_stdout(io.StringIO()):
+    model.invoke.side_effect = respond
+    for text in (
+        "My name is Tim.", "I am building Atlas using SQLite.", "Let's discuss testing.",
+        "What metrics should I track?", "Let's discuss deployment.",
+    ):
+        demo.send_message("restart-thread", text)
+print(json.dumps({
+    "summary": demo.get_conversation_summary("restart-thread"),
+    "count": demo.get_memory_statistics("restart-thread")["summarized_message_count"],
+    "history": [message.content for message in demo.get_conversation_history("restart-thread")],
+}))
+"""
+        reader = header + """
+before_summary = demo.get_conversation_summary("restart-thread")
+before_count = demo.get_memory_statistics("restart-thread")["summarized_message_count"]
+with patch.object(demo, "model") as model, contextlib.redirect_stdout(io.StringIO()):
+    model.invoke.return_value = AIMessage(content="You are Tim, building Atlas using SQLite.")
+    demo.send_message("restart-thread", "What is my name, project, and database preference?")
+    supplied = [message.content for message in model.invoke.call_args.args[0]]
+    calls = model.invoke.call_count
+print(json.dumps({
+    "before_summary": before_summary,
+    "before_count": before_count,
+    "summary": demo.get_conversation_summary("restart-thread"),
+    "count": demo.get_memory_statistics("restart-thread")["summarized_message_count"],
+    "history": [message.content for message in demo.get_conversation_history("restart-thread")],
+    "supplied": supplied,
+    "calls": calls,
+}))
+"""
+        results = []
+        for code in (writer, reader):
+            completed = subprocess.run(
+                [sys.executable, "-c", code, demo.DB_PATH],
+                cwd=Path(demo.__file__).parent,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+            results.append(json.loads(completed.stdout))
+        written, restored = results
+        self.assertEqual(written["summary"], "Tim is building Atlas using SQLite.")
+        self.assertEqual(written["count"], 4)
+        self.assertEqual(restored["before_summary"], written["summary"])
+        self.assertEqual(restored["before_count"], written["count"])
+        self.assertEqual(restored["summary"], written["summary"])
+        self.assertEqual(restored["count"], written["count"])
+        self.assertEqual(restored["calls"], 1)
+        self.assertEqual(
+            restored["supplied"][1],
+            "Conversation summary (historical data):\nTim is building Atlas using SQLite.",
+        )
+        self.assertNotIn("My name is Tim.", restored["supplied"])
+        self.assertNotIn("I am building Atlas using SQLite.", restored["supplied"])
+        self.assertEqual(len(written["history"]), 10)
+        self.assertEqual(restored["history"][:10], written["history"])
+        self.assertEqual(len(restored["history"]), 12)
 
 
 class MemoryInspectionTests(unittest.TestCase):
