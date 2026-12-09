@@ -1,0 +1,241 @@
+import argparse
+import os
+import uuid
+from dotenv import load_dotenv
+from langchain_groq import ChatGroq
+from langgraph.graph import StateGraph, MessagesState, START, END
+from langchain_core.messages import HumanMessage, AnyMessage, SystemMessage
+from langgraph.checkpoint.sqlite import SqliteSaver
+
+DB_PATH = "conversations.db"
+MAX_CONTEXT_MESSAGES = 5
+
+load_dotenv()
+
+model = ChatGroq(
+    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+    temperature=0
+)
+
+SYSTEM_PROMPT = """
+You are a helpful conversational assistant.
+Use the conversation history to maintain context.
+Use only the supplied history for this conversation, not other conversations.
+Do not invent information about the user.
+If the user's name or profession is unavailable in this conversation, explicitly
+say you do not have enough information. Do not infer either from their question.
+"""
+
+
+
+def chatbot(state: MessagesState):
+
+    recent_messages = state["messages"][-MAX_CONTEXT_MESSAGES:]  # Keep only the last 5 messages for context
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        *recent_messages
+    ]
+    response = model.invoke(messages)
+    return {"messages": [response]}
+
+def send_message(thread_id: str, message: str) -> str:
+    """Send a new turn and return the assistant's text reply."""
+    config = {"configurable": {"thread_id": thread_id}}
+    with SqliteSaver.from_conn_string(DB_PATH) as memory:
+        app = workflow.compile(checkpointer=memory)
+        result = app.invoke(
+            {"messages": [HumanMessage(content=message)]},
+            config=config,
+        )
+    content = result["messages"][-1].content
+    if not isinstance(content, str):
+        raise TypeError("The assistant reply must be a string.")
+    return content
+
+def get_conversation_history(thread_id: str) -> list[AnyMessage]:
+    """Read saved messages without running the graph; new threads return an empty list."""
+    config = {"configurable": {"thread_id": thread_id}}
+    with SqliteSaver.from_conn_string(DB_PATH) as memory:
+        app = workflow.compile(checkpointer=memory)
+        snapshot = app.get_state(config)
+        return list(snapshot.values.get("messages", []))
+
+def print_conversation_history(thread_id: str) -> None:
+    """Display the saved messages for a conversation."""
+    print(f"\nConversation history ({thread_id}):")
+    for message in get_conversation_history(thread_id):
+        print(message.type, ":", message.content)
+
+def list_conversations() -> list[str]:
+    """Return unique saved thread IDs in sorted order without invoking the model."""
+    with SqliteSaver.from_conn_string(DB_PATH) as memory:
+        memory.setup()
+        rows = memory.conn.execute(
+            "SELECT DISTINCT thread_id FROM checkpoints ORDER BY thread_id"
+        ).fetchall()
+        return [row[0] for row in rows]
+
+
+def chat_loop(thread_id: str) -> None:
+    """Chat within one thread until the user returns to the menu."""
+    print(f"\nConversation: {thread_id} (type exit to return to the menu)")
+    while True:
+        message = input("You: ")
+        if message.lower().strip() == "exit":
+            return
+        if not message.strip():
+            print("Please enter a message.")
+            continue
+        print("AI:", send_message(thread_id, message))
+
+
+def interactive_menu() -> None:
+    """Create, resume, and inspect independent persistent conversations."""
+    while True:
+        print(
+            "\n1. Start a new conversation.\n"
+            "2. Resume existing conversation.\n"
+            "3. List conversations.\n"
+            "4. View conversation history.\n"
+            "5. Exit"
+        )
+        option = input("Select an option: ").strip()
+        if option == "1":
+            thread_id = f"conversation:{uuid.uuid4()}"
+            print("The conversation is saved after you send your first message.")
+            chat_loop(thread_id)
+        elif option in ("2", "3", "4"):
+            conversations = list_conversations()
+            if not conversations:
+                print("No saved conversations.")
+                continue
+            print("Saved conversations:")
+            for thread_id in conversations:
+                print("-", thread_id)
+            if option == "3":
+                continue
+            thread_id = input("Enter conversation ID: ").strip()
+            if thread_id not in conversations:
+                print(f"No saved conversation exists for thread {thread_id!r}.")
+                continue
+            print_conversation_history(thread_id)
+            if option == "2":
+                chat_loop(thread_id)
+        elif option == "5":
+            print("Goodbye!")
+            return
+        else:
+            print("Invalid option. Select a number from 1 to 5.")
+
+
+workflow = StateGraph(MessagesState)
+workflow.add_node("chatbot", chatbot)
+workflow.add_edge(START, "chatbot")
+workflow.add_edge("chatbot", END)
+
+def run_demo() -> None:
+    """Demonstrate independent conversations followed by interactive chat."""
+    thread_a = "thread_a"
+    thread_b = "thread_b"
+    thread_c = f"thread_c:{uuid.uuid4()}"
+    initial_lengths = {
+        thread_id: len(get_conversation_history(thread_id))
+        for thread_id in (thread_a, thread_b)
+    }
+
+    for thread_id, text in (
+        (thread_a, "My name is Tim."),
+        (thread_b, "My name is Alex."),
+        (thread_a, "I am a software engineer building an AI platform called Atlas."),
+        (thread_b, "I am building a gardening app called Sprout."),
+        (thread_a, "What is my name and what am I building?"),
+        (thread_b, "What is my name and what am I building?"),
+    ):
+        reply = send_message(thread_id, text)
+        print(f"\n[{thread_id}] User:", text)
+        print(f"[{thread_id}] Assistant:", reply)
+
+    for thread_id in (thread_a, thread_b):
+        print_conversation_history(thread_id)
+        history = get_conversation_history(thread_id)
+        assert len(history) == initial_lengths[thread_id] + 6
+        assert [message.type for message in history[-6:]] == [
+            "human", "ai",
+            "human", "ai",
+            "human", "ai"
+        ]
+        assert not any(isinstance(message, SystemMessage) for message in history)
+
+    assert get_conversation_history(thread_c) == []
+    question = "What is my name and profession?"
+    reply = send_message(thread_c, question)
+    print(f"\n[{thread_c}] User:", question)
+    print(f"[{thread_c}] Assistant:", reply)
+    print_conversation_history(thread_c)
+    history_c = get_conversation_history(thread_c)
+    assert len(history_c) == 2
+    assert history_c[0].content == question
+    assert [message.type for message in history_c] == ["human", "ai"]
+
+    chat_loop("interactive-001")
+
+
+def run_same_user_demo() -> None:
+    """Demonstrate separate histories for one user using thread labels, not ownership."""
+    user_id = "demo-user"
+    run_id = str(uuid.uuid4())
+    thread_a = f"{user_id}:atlas:{run_id}"
+    thread_b = f"{user_id}:gardening:{run_id}"
+    print(f"\nTwo independent conversations for {user_id}:")
+    question = "What is my name and profession, and what am I building?"
+    for thread_id, text in (
+        (thread_a, "My name is Tim. I am a software engineer building Atlas, an AI platform."),
+        (thread_b, "I am planning a gardening app called Sprout."),
+        (thread_a, question),
+        (thread_b, question),
+    ):
+        reply = send_message(thread_id, text)
+        print(f"\n[{thread_id}] User:", text)
+        print(f"[{thread_id}] Assistant:", reply)
+
+    for thread_id in (thread_a, thread_b):
+        history = get_conversation_history(thread_id)
+        assert len(history) == 4
+        assert [message.type for message in history] == ["human", "ai", "human", "ai"]
+        print_conversation_history(thread_id)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Persistent SQLite conversation demo.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--demo", action="store_true", help="Run the thread-isolation demo.")
+    mode.add_argument(
+        "--same-user-demo",
+        action="store_true",
+        help="Demonstrate two independent conversations labelled for the same demo user.",
+    )
+    mode.add_argument(
+        "--resume-thread",
+        help="Load an existing conversation and send a new turn without introductions.",
+    )
+    parser.add_argument(
+        "--message",
+        default="What is my name and profession?",
+        help="Message to send when resuming an existing conversation.",
+    )
+    args = parser.parse_args()
+    if args.resume_thread is not None:
+        conversations = list_conversations()
+        print("Saved conversations:", conversations)
+        if args.resume_thread not in conversations:
+            parser.error(f"No saved conversation exists for thread {args.resume_thread!r}.")
+        print_conversation_history(args.resume_thread)
+        print("User:", args.message)
+        reply = send_message(args.resume_thread, args.message)
+        print("Assistant:", reply)
+    elif args.demo:
+        run_demo()
+    elif args.same_user_demo:
+        run_same_user_demo()
+    else:
+        interactive_menu()
