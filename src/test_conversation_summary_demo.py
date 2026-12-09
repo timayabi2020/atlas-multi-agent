@@ -1,11 +1,94 @@
+import tempfile
 import unittest
 from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
 
 import conversation_summary_demo as demo
+
+
+class InteractiveSummaryTests(unittest.TestCase):
+    def test_menu_summarizes_resumes_and_starts_a_fresh_isolated_thread(self):
+        summary = "Tim is building Atlas."
+
+        def respond(messages):
+            if messages[0].content == demo.SUMMARY_SYSTEM_PROMPT:
+                return AIMessage(content=summary)
+            return AIMessage(content="Test reply.")
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(demo, "DB_PATH", str(Path(directory) / "conversations.db")),
+            patch.object(demo, "uuid") as uuid_generator,
+            patch.object(demo, "model") as model,
+            patch("builtins.print") as print_message,
+        ):
+            uuid_generator.uuid4.side_effect = ["fresh-a", "fresh-b"]
+            model.invoke.side_effect = respond
+            with patch("builtins.input", side_effect=[
+                "1",
+                "My name is Tim.",
+                "I am building Atlas.",
+                "Let's discuss testing.",
+                "What metrics should I track?",
+                "What is my name and what am I building?",
+                "exit",
+                "5",
+            ]):
+                demo.interactive_menu()
+
+            print_message.assert_any_call("Summarized messages [0:4):", summary)
+            with demo.SqliteSaver.from_conn_string(demo.DB_PATH) as memory:
+                app = demo.workflow.compile(checkpointer=memory)
+                saved = app.get_state({
+                    "configurable": {"thread_id": "conversation:fresh-a"}
+                }).values
+            self.assertEqual(saved["summary"], summary)
+            self.assertEqual(saved["summarized_message_count"], 4)
+            self.assertEqual(len(saved["messages"]), 10)
+            original_history = deepcopy(saved["messages"])
+            summary_input = model.invoke.call_args_list[4].args[0]
+            self.assertEqual(
+                [message.content for message in summary_input[2:]],
+                [message.content for message in original_history[:4]],
+            )
+            self.assertIn(
+                summary,
+                model.invoke.call_args.args[0][1].content,
+            )
+
+            with patch("builtins.input", side_effect=[
+                "2",
+                "conversation:fresh-a",
+                "What am I building?",
+                "exit",
+                "1",
+                "Who am I?",
+                "exit",
+                "5",
+            ]):
+                demo.interactive_menu()
+
+            resumed_input = model.invoke.call_args_list[-2].args[0]
+            self.assertEqual(
+                resumed_input[1].content,
+                f"Conversation summary (historical data):\n{summary}",
+            )
+            self.assertEqual(
+                [(message.type, message.content) for message in model.invoke.call_args.args[0]],
+                [("system", demo.SYSTEM_PROMPT), ("human", "Who am I?")],
+            )
+            restored_history = demo.get_conversation_history("conversation:fresh-a")
+            self.assertEqual(restored_history[:10], original_history)
+            self.assertEqual(len(restored_history), 12)
+            self.assertEqual(len(demo.get_conversation_history("conversation:fresh-b")), 2)
+            self.assertEqual(
+                demo.list_conversations(),
+                ["conversation:fresh-a", "conversation:fresh-b"],
+            )
 
 
 class ChatbotTests(unittest.TestCase):

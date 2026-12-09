@@ -237,6 +237,7 @@ def summarize_node(state: AgentState) -> dict[str, str | int]:
         state.get("summary", ""),
         messages[start:end],
     )
+    print(f"Summarized messages [{start}:{end}):", updated_summary)
     return {
         "summary": updated_summary,
         "summarized_message_count": end,
@@ -378,9 +379,18 @@ def interactive_menu() -> None:
             print("Invalid option. Select a number from 1 to 5.")
 
 
-workflow = StateGraph(MessagesState)
+workflow = StateGraph(AgentState)
+workflow.add_node("summarize", summarize_node)
 workflow.add_node("chatbot", chatbot)
-workflow.add_edge(START, "chatbot")
+workflow.add_conditional_edges(
+    START,
+    should_summarize,
+    {
+        "summarize": "summarize",
+        "chatbot": "chatbot",
+    },
+)
+workflow.add_edge("summarize", "chatbot")
 workflow.add_edge("chatbot", END)
 
 def run_demo() -> None:
