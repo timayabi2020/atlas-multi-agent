@@ -140,6 +140,13 @@ def select_sliding_window(
 
 def run_context_demo() -> None:
     """Compare both selectors on identical history without making an API request."""
+    assert select_context([], 1500) == []
+    assert select_sliding_window([], 5) == []
+
+    metrics = calculate_context_metrics([], [])
+    assert metrics["tokens_saved"] == 0
+    assert metrics["reduction_percentage"] == 0
+
     messages = [
         HumanMessage(content="My name is Tim. I am building Atlas.", id="introduction"),
         AIMessage(content="Hello, Tim.", id="greeting"),
