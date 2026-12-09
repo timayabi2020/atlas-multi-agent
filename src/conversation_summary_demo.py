@@ -68,17 +68,20 @@ class AgentState(MessagesState):
     summary: NotRequired[str]
     summarized_message_count: NotRequired[int]
 
+
+def _build_summary_messages(summary: str) -> list[AnyMessage]:
+    if not summary:
+        return []
+    return [HumanMessage(content=f"Conversation summary (historical data):\n{summary}")]
+
+
 def chatbot(state: AgentState) -> dict[str, list[AnyMessage]]:
     """Budget summary and recent history together; the system prompt is excluded."""
     summary = state.get("summary", "")
     summarized_message_count = state.get("summarized_message_count", 0)
 
     recent_messages = state["messages"][summarized_message_count:]
-    summary_messages: list[AnyMessage] = []
-    if summary:
-        summary_messages.append(
-            HumanMessage(content=f"Conversation summary (historical data):\n{summary}")
-        )
+    summary_messages = _build_summary_messages(summary)
     remaining_tokens = MAX_CONTEXT_TOKENS - count_tokens_approximately(summary_messages)
     if remaining_tokens <= 0:
         raise ValueError("The conversation summary leaves no token budget for recent messages.")
@@ -339,6 +342,38 @@ def chat_loop(thread_id: str) -> None:
             continue
         print("AI:", send_message(thread_id, message))
 
+def get_conversation_summary(thread_id: str) -> str:
+    """Read the saved summary without invoking the model; return "" when none exists."""
+    config = {"configurable": {"thread_id": thread_id}}
+    with SqliteSaver.from_conn_string(DB_PATH) as memory:
+        app = workflow.compile(checkpointer=memory)
+        snapshot = app.get_state(config)
+        return snapshot.values.get("summary", "")
+
+def get_memory_statistics(thread_id: str) -> dict[str, int]:
+    """Read saved memory counts without invoking the model.
+
+    summary_length counts characters. Token counts are approximate; summary_tokens
+    includes the model-input label. Unsummarized tokens are measured before trimming,
+    not the selected context. All token counts exclude the system prompt.
+    """
+    config = {"configurable": {"thread_id": thread_id}}
+    with SqliteSaver.from_conn_string(DB_PATH) as memory:
+        app = workflow.compile(checkpointer=memory)
+        snapshot = app.get_state(config)
+        messages = snapshot.values.get("messages", [])
+        summary = snapshot.values.get("summary", "")
+        summarized_count = snapshot.values.get("summarized_message_count", 0)
+        unsummarized_messages = messages[summarized_count:]
+        return {
+            "message_count": len(messages),
+            "summary_length": len(summary),
+            "summarized_message_count": summarized_count,
+            "unsummarized_message_count": len(unsummarized_messages),
+            "history_tokens": count_tokens_approximately(messages),
+            "unsummarized_tokens": count_tokens_approximately(unsummarized_messages),
+            "summary_tokens": count_tokens_approximately(_build_summary_messages(summary)),
+        }
 
 def interactive_menu() -> None:
     """Create, resume, and inspect independent persistent conversations."""
@@ -348,14 +383,16 @@ def interactive_menu() -> None:
             "2. Resume existing conversation.\n"
             "3. List conversations.\n"
             "4. View conversation history.\n"
-            "5. Exit"
+            "5. Exit\n"
+            "6. View conversation summary.\n"
+            "7. View memory statistics."
         )
         option = input("Select an option: ").strip()
         if option == "1":
             thread_id = f"conversation:{uuid.uuid4()}"
             print("The conversation is saved after you send your first message.")
             chat_loop(thread_id)
-        elif option in ("2", "3", "4"):
+        elif option in ("2", "3", "4", "6", "7"):
             conversations = list_conversations()
             if not conversations:
                 print("No saved conversations.")
@@ -369,14 +406,25 @@ def interactive_menu() -> None:
             if thread_id not in conversations:
                 print(f"No saved conversation exists for thread {thread_id!r}.")
                 continue
-            print_conversation_history(thread_id)
-            if option == "2":
-                chat_loop(thread_id)
+            if option == "6":
+                print(f"\nConversation summary ({thread_id}):")
+                summary = get_conversation_summary(thread_id)
+                print(summary if summary else "No summary has been generated yet.")
+            elif option == "7":
+                print(f"\nMemory statistics ({thread_id}):")
+                print("Summary length is in characters; token counts are approximate.")
+                print("Unsummarized tokens are before trimming; the system prompt is excluded.")
+                for name, value in get_memory_statistics(thread_id).items():
+                    print(f"{name.replace('_', ' ').capitalize()}: {value}")
+            else:
+                print_conversation_history(thread_id)
+                if option == "2":
+                    chat_loop(thread_id)
         elif option == "5":
             print("Goodbye!")
             return
         else:
-            print("Invalid option. Select a number from 1 to 5.")
+            print("Invalid option. Select a number from 1 to 7.")
 
 
 workflow = StateGraph(AgentState)

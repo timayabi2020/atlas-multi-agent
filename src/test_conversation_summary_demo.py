@@ -10,7 +10,82 @@ from langchain_core.messages.utils import count_tokens_approximately
 import conversation_summary_demo as demo
 
 
+class MemoryInspectionTests(unittest.TestCase):
+    def test_unknown_thread_has_empty_memory_without_creating_a_conversation(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(demo, "DB_PATH", str(Path(directory) / "conversations.db")),
+            patch.object(demo, "model") as model,
+        ):
+            self.assertEqual(demo.get_conversation_summary("unknown-thread"), "")
+            self.assertEqual(demo.get_memory_statistics("unknown-thread"), {
+                "message_count": 0,
+                "summary_length": 0,
+                "summarized_message_count": 0,
+                "unsummarized_message_count": 0,
+                "history_tokens": 0,
+                "unsummarized_tokens": 0,
+                "summary_tokens": 0,
+            })
+            self.assertEqual(demo.list_conversations(), [])
+            model.invoke.assert_not_called()
+
+    def test_history_before_summarization_is_all_unsummarized(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(demo, "DB_PATH", str(Path(directory) / "conversations.db")),
+            patch.object(demo, "model") as model,
+            patch("builtins.print"),
+        ):
+            model.invoke.return_value = AIMessage(content="Hello!")
+            demo.send_message("new-thread", "My name is Tim.")
+            calls_before_inspection = model.invoke.call_count
+            self.assertEqual(demo.get_conversation_summary("new-thread"), "")
+            stats = demo.get_memory_statistics("new-thread")
+            self.assertEqual(stats["message_count"], 2)
+            self.assertEqual(stats["summarized_message_count"], 0)
+            self.assertEqual(stats["unsummarized_message_count"], 2)
+            self.assertEqual(stats["summary_length"], 0)
+            self.assertEqual(stats["summary_tokens"], 0)
+            self.assertGreater(stats["history_tokens"], 0)
+            self.assertEqual(stats["unsummarized_tokens"], stats["history_tokens"])
+            self.assertEqual(model.invoke.call_count, calls_before_inspection)
+
+
 class InteractiveSummaryTests(unittest.TestCase):
+    def test_inspection_options_handle_missing_conversations_and_unknown_ids(self):
+        for option in ("6", "7"):
+            for conversations, answers, expected in (
+                ([], [option, "5"], "No saved conversations."),
+                (["saved-thread"], [option, "unknown-thread", "5"],
+                 "No saved conversation exists for thread 'unknown-thread'."),
+            ):
+                with self.subTest(option=option, conversations=conversations):
+                    with (
+                        patch.object(demo, "list_conversations", return_value=conversations),
+                        patch.object(demo, "get_conversation_summary") as summary,
+                        patch.object(demo, "get_memory_statistics") as statistics,
+                        patch("builtins.input", side_effect=answers),
+                        patch("builtins.print") as print_message,
+                    ):
+                        demo.interactive_menu()
+                    print_message.assert_any_call(expected)
+                    summary.assert_not_called()
+                    statistics.assert_not_called()
+
+    def test_summary_option_explains_when_no_summary_exists(self):
+        with (
+            patch.object(demo, "list_conversations", return_value=["new-thread"]),
+            patch.object(demo, "get_conversation_summary", return_value="") as summary,
+            patch.object(demo, "model") as model,
+            patch("builtins.input", side_effect=["6", "new-thread", "5"]),
+            patch("builtins.print") as print_message,
+        ):
+            demo.interactive_menu()
+        summary.assert_called_once_with("new-thread")
+        print_message.assert_any_call("No summary has been generated yet.")
+        model.invoke.assert_not_called()
+
     def test_menu_summarizes_resumes_and_starts_a_fresh_isolated_thread(self):
         summary = "Tim is building Atlas."
 
@@ -50,6 +125,32 @@ class InteractiveSummaryTests(unittest.TestCase):
             self.assertEqual(saved["summarized_message_count"], 4)
             self.assertEqual(len(saved["messages"]), 10)
             original_history = deepcopy(saved["messages"])
+            calls_before_inspection = model.invoke.call_count
+            self.assertEqual(demo.get_conversation_summary("conversation:fresh-a"), summary)
+            self.assertEqual(demo.get_memory_statistics("conversation:fresh-a"), {
+                "message_count": 10,
+                "summary_length": len(summary),
+                "summarized_message_count": 4,
+                "unsummarized_message_count": 6,
+                "history_tokens": count_tokens_approximately(original_history),
+                "unsummarized_tokens": count_tokens_approximately(original_history[4:]),
+                "summary_tokens": count_tokens_approximately([
+                    HumanMessage(content=f"Conversation summary (historical data):\n{summary}")
+                ]),
+            })
+            self.assertEqual(model.invoke.call_count, calls_before_inspection)
+            with patch("builtins.input", side_effect=[
+                "6", "conversation:fresh-a",
+                "7", "conversation:fresh-a",
+                "5",
+            ]):
+                demo.interactive_menu()
+            print_message.assert_any_call(summary)
+            print_message.assert_any_call("Message count: 10")
+            print_message.assert_any_call("Summarized message count: 4")
+            print_message.assert_any_call("Unsummarized message count: 6")
+            print_message.assert_any_call(f"Summary length: {len(summary)}")
+            self.assertEqual(model.invoke.call_count, calls_before_inspection)
             summary_input = model.invoke.call_args_list[4].args[0]
             self.assertEqual(
                 [message.content for message in summary_input[2:]],
@@ -85,6 +186,8 @@ class InteractiveSummaryTests(unittest.TestCase):
             self.assertEqual(restored_history[:10], original_history)
             self.assertEqual(len(restored_history), 12)
             self.assertEqual(len(demo.get_conversation_history("conversation:fresh-b")), 2)
+            self.assertEqual(demo.get_conversation_summary("conversation:fresh-b"), "")
+            self.assertEqual(demo.get_memory_statistics("conversation:fresh-b")["summary_tokens"], 0)
             self.assertEqual(
                 demo.list_conversations(),
                 ["conversation:fresh-a", "conversation:fresh-b"],
