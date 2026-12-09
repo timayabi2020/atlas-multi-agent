@@ -47,6 +47,10 @@ if __name__ == "__main__":
         for message in result["messages"]:
             print(message.type, ":", message.content)
 
+    assert len(results["BasicState"]["messages"]) == 1
+    assert len(results["AppendState"]["messages"]) == 2
+    assert len(results["ConversationState"]["messages"]) == 2
+
     original = [
         HumanMessage(content="My name is Timothy", id="msg-001")
     ]
@@ -60,7 +64,25 @@ if __name__ == "__main__":
     print("Updated:", [(message.id, message.content) for message in result])
     print("Message count:", len(result))
 
+    corrected = [
+        HumanMessage(
+            content="My name is Tim",
+            id="msg-001"
+        )
+    ]
+
+    replaced = add_messages(original, corrected)
+
+    assert len(replaced) == 1
+    assert replaced[0].content == "My name is Tim"
+    assert replaced[0].id == "msg-001"
+
     remaining = add_messages(result, [RemoveMessage(id="msg-001")])
+
+    assert len(remaining) == 1
+    assert remaining[0].id == "msg-002"
+    assert remaining[0].content == "My name is Tim"
+
     print("\nAfter removing msg-001:")
     for message in remaining:
         print(message.id, ":", message.content)
