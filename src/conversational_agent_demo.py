@@ -78,6 +78,16 @@ if __name__ == "__main__":
     history = get_conversation_history(thread_id)
 
     assert len(history) == 6  # 3 user messages + 3 assistant replies
+    assert [message.type for message in history] == [
+        "human", "ai",
+        "human", "ai",
+        "human", "ai"
+    ]
+
+    assert not any(
+        isinstance(message, SystemMessage)
+        for message in history
+    )
 
     while True:
         message = input("You: ")
@@ -88,4 +98,4 @@ if __name__ == "__main__":
             message
         )
 
-    print(f"AI: {response}")
+        print(f"AI: {response}")
