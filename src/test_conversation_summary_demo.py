@@ -3,8 +3,116 @@ from copy import deepcopy
 from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages.utils import count_tokens_approximately
 
 import conversation_summary_demo as demo
+
+
+class ChatbotTests(unittest.TestCase):
+    def test_summary_and_recent_history_share_the_1500_token_budget(self):
+        state: demo.AgentState = {
+            "messages": [
+                HumanMessage(content="Background " * 320),
+                AIMessage(content="Understood."),
+                HumanMessage(content="What should I do next?"),
+            ],
+            "summary": "s" * 3800,
+        }
+        summary_message = HumanMessage(
+            content=f"Conversation summary (historical data):\n{state['summary']}"
+        )
+        self.assertLessEqual(count_tokens_approximately(state["messages"]), 1500)
+        self.assertGreater(
+            count_tokens_approximately([summary_message, *state["messages"]]),
+            1500,
+        )
+        with (
+            patch.object(demo, "MAX_CONTEXT_TOKENS", 1500),
+            patch.object(demo, "model") as model,
+            patch("builtins.print"),
+        ):
+            model.invoke.return_value = AIMessage(content="Next step.")
+            demo.chatbot(state)
+        memory_context = model.invoke.call_args.args[0][1:]
+        self.assertEqual(memory_context[0], summary_message)
+        self.assertIs(memory_context[-1], state["messages"][-1])
+        self.assertLessEqual(count_tokens_approximately(memory_context), 1500)
+
+    def test_uses_summary_and_trimmed_unsummarized_history_without_mutation(self):
+        state: demo.AgentState = {
+            "messages": [
+                HumanMessage(content="My name is Tim. I am building Atlas."),
+                AIMessage(content="Hello, Tim."),
+                HumanMessage(content="Discuss testing. " * 100),
+                AIMessage(content="Write focused tests. " * 100),
+                HumanMessage(content="What is my name and what am I building?"),
+            ],
+            "summary": "The user is Tim, building Atlas.",
+            "summarized_message_count": 2,
+        }
+        original = deepcopy(state)
+        summary_message = HumanMessage(
+            content=f"Conversation summary (historical data):\n{state['summary']}"
+        )
+        budget = count_tokens_approximately([summary_message, state["messages"][-1]])
+        reply = AIMessage(content="You are Tim, building Atlas.")
+        with (
+            patch.object(demo, "MAX_CONTEXT_TOKENS", budget),
+            patch.object(demo, "select_context", wraps=demo.select_context) as select,
+            patch.object(demo, "model") as model,
+            patch("builtins.print"),
+        ):
+            model.invoke.return_value = reply
+            result = demo.chatbot(state)
+        select.assert_called_once_with(
+            state["messages"][2:],
+            max_tokens=budget - count_tokens_approximately([summary_message]),
+        )
+        model.invoke.assert_called_once()
+        supplied = model.invoke.call_args.args[0]
+        self.assertEqual(supplied, [
+            SystemMessage(content=demo.SYSTEM_PROMPT),
+            summary_message,
+            state["messages"][-1],
+        ])
+        self.assertLessEqual(count_tokens_approximately(supplied[1:]), budget)
+        self.assertEqual(result, {"messages": [reply]})
+        self.assertEqual(state, original)
+
+    def test_first_turn_works_without_summary_fields(self):
+        question = HumanMessage(content="Hello")
+        reply = AIMessage(content="Hello!")
+        state: demo.AgentState = {"messages": [question]}
+        with patch.object(demo, "model") as model, patch("builtins.print"):
+            model.invoke.return_value = reply
+            result = demo.chatbot(state)
+        model.invoke.assert_called_once_with([
+            SystemMessage(content=demo.SYSTEM_PROMPT),
+            question,
+        ])
+        self.assertEqual(result, {"messages": [reply]})
+
+    def test_rejects_summary_or_latest_question_that_cannot_fit(self):
+        summary = "Tim is building Atlas."
+        question = HumanMessage(content="What am I building?")
+        summary_tokens = count_tokens_approximately([
+            HumanMessage(content=f"Conversation summary (historical data):\n{summary}")
+        ])
+        for budget, error in (
+            (summary_tokens, "summary leaves no token budget"),
+            (summary_tokens + count_tokens_approximately([question]) - 1, "Latest human message"),
+        ):
+            with self.subTest(budget=budget):
+                state: demo.AgentState = {"messages": [question], "summary": summary}
+                original = deepcopy(state)
+                with (
+                    patch.object(demo, "MAX_CONTEXT_TOKENS", budget),
+                    patch.object(demo, "model") as model,
+                ):
+                    with self.assertRaisesRegex(ValueError, error):
+                        demo.chatbot(state)
+                model.invoke.assert_not_called()
+                self.assertEqual(state, original)
 
 
 class SummarizeMessagesTests(unittest.TestCase):
