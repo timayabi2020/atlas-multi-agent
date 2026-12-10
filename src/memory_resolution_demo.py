@@ -18,8 +18,8 @@ def resolve_memory(
     print("Resolving memory with existing_memory:", existing_memory, "incoming_memory:", incoming_memory, "explicit_correction:", explicit_correction)
     if existing_memory is None:
         return {"operation": "CREATE", "reason": "No existing memory."}
-    if existing_memory == incoming_memory:
-        return {"operation": "NO_OP", "reason": "Incoming memory matches existing memory."}
+    if existing_memory["value"] == incoming_memory["value"]:
+        return {"operation": "NO_OP", "reason": "Memory values match; metadata differences do not require an update."}
     if explicit_correction:
         return {"operation": "UPDATE", "reason": "Explicit correction provided."}
     return {"operation": "CONFLICT", "reason": "Incoming memory conflicts with existing memory."}
@@ -36,8 +36,14 @@ if __name__ == "__main__":
     ]
     for number, (existing, incoming, correction, expected) in enumerate(experiments, start=1):
         print(f"\nExperiment {number} - {expected}")
-        existing_memory = None if existing is None else {"value": existing}
-        incoming_memory = {"value": incoming}
+        existing_memory = None if existing is None else {
+            "value": existing,
+            "evidence": f"I prefer {existing}.",
+        }
+        incoming_memory = {
+            "value": incoming,
+            "evidence": f"{incoming} is my favourite language.",
+        }
         result = resolve_memory(
             existing_memory,
             incoming_memory,
