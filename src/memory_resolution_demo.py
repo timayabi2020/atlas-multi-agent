@@ -1,0 +1,53 @@
+from typing import TypedDict, Literal
+MemoryOperation = Literal[
+    "CREATE",
+    "UPDATE",
+    "NO_OP",
+    "CONFLICT"
+]
+class MemoryResolution(TypedDict):
+    operation: MemoryOperation
+    reason: str
+
+def resolve_memory(
+        existing_memory: dict | None,
+        incoming_memory: dict,
+        explicit_correction: bool = False
+) -> MemoryResolution:
+
+    print("Resolving memory with existing_memory:", existing_memory, "incoming_memory:", incoming_memory, "explicit_correction:", explicit_correction)
+    if existing_memory is None:
+        return {"operation": "CREATE", "reason": "No existing memory."}
+    if existing_memory == incoming_memory:
+        return {"operation": "NO_OP", "reason": "Incoming memory matches existing memory."}
+    if explicit_correction:
+        return {"operation": "UPDATE", "reason": "Explicit correction provided."}
+    return {"operation": "CONFLICT", "reason": "Incoming memory conflicts with existing memory."}
+
+
+if __name__ == "__main__":
+
+    experiments: list[tuple[str | None, str, bool, MemoryOperation]] = [
+        (None, "Python", False, "CREATE"),
+        ("Python", "Python", False, "NO_OP"),
+        ("Python", "Java", False, "CONFLICT"),
+        ("Python", "Java", True, "UPDATE"),
+        ("Python", "Python", True, "NO_OP"),
+    ]
+    for number, (existing, incoming, correction, expected) in enumerate(experiments, start=1):
+        print(f"\nExperiment {number} - {expected}")
+        existing_memory = None if existing is None else {"value": existing}
+        incoming_memory = {"value": incoming}
+        result = resolve_memory(
+            existing_memory,
+            incoming_memory,
+            explicit_correction=correction,
+        )
+        print("Operation:", result["operation"])
+        print("Reason:", result["reason"])
+        assert result["operation"] == expected, (
+            f"Experiment {number}: expected {expected}, got {result['operation']}"
+        )
+        print("PASS")
+
+    print(f"\nAll {len(experiments)} memory resolution experiments passed.")
