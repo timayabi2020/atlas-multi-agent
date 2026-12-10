@@ -1,7 +1,7 @@
 from typing import NotRequired
 
 from langgraph.graph import MessagesState
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 
 from memory_extraction_agent import (
     ExtractionResult,
@@ -9,6 +9,8 @@ from memory_extraction_agent import (
 )
 
 from memory_persistence_demo import persist_memories
+from cross_conversation_memory_demo import SYSTEM_PROMPT, format_memories
+from research_agent import model
 from dataclasses import dataclass
 from langgraph.runtime import Runtime
 from langgraph.store.memory import InMemoryStore
@@ -56,49 +58,73 @@ def persist_memory_node(
     return {}
 
 def build_graph(store: BaseStore):
-    """Build the extraction-to-persistence graph with thread-scoped checkpoints."""
+    """Extract and persist memories before replying, with thread-scoped checkpoints."""
     workflow = StateGraph(
         AgentState,
         context_schema=Context,
     )
     workflow.add_node("extract_memory", extract_memory_node)
     workflow.add_node("persist_memory", persist_memory_node)
+    workflow.add_node("chatbot", chatbot)
     workflow.add_edge(START, "extract_memory")
     workflow.add_edge("extract_memory", "persist_memory")
-    workflow.add_edge("persist_memory", END)
+    workflow.add_edge("persist_memory", "chatbot")
+    workflow.add_edge("chatbot", END)
     return workflow.compile(
         checkpointer=InMemorySaver(),
         store=store,
     )
+
+def chatbot(
+        state: AgentState,
+        runtime: Runtime[Context]
+) -> dict[str, list[AnyMessage]]:
+    """Reply with the current user's stored memories and conversation history."""
+    user_id = runtime.context.user_id
+    memory_store = runtime.store
+    if memory_store is None:
+        raise RuntimeError("The chatbot requires a memory store supplied during compilation.")
+    memories = memory_store.search((user_id,))
+    formatted_memories = format_memories(memories)
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=f"Saved user memories (JSON data):\n{formatted_memories}"),
+        *state["messages"],
+    ]
+    response = model.invoke(messages)
+    return {"messages": [response]}
 
 
 if __name__ == "__main__":
 
     store = InMemoryStore()
 
-    runtime = Runtime(
-        context=Context(user_id="tim"),
-        store=store
-    )
+    app = build_graph(store)
 
-    state: AgentState = {
-        "messages": [
-            HumanMessage(
-                content="I prefer Python for my AI projects."
-            )
-        ]
+    config = {
+        "configurable": {
+            "thread_id": "tim:conversation-001"
+        }
     }
 
-    # Step 1: Extract memories
-    extraction_update = extract_memory_node(state)
+    result = app.invoke(
+        {
+            "messages": [
+                HumanMessage(
+                    content="I prefer Python for my AI projects."
+                )
+            ]
+        },
+        config=config,
+        context=Context(user_id="tim")
+    )
 
-    # Step 2: Update the state manually
-    state.update(extraction_update)
+    print("\nAssistant response:")
+    print(result["messages"][-1].content)
 
-    # Step 3: Persist memories
-    persist_memory_node(state, runtime)
+    print("\nFinal graph state:")
+    print(result)
 
-    # Step 4: Inspect the store
     print("\nStored memories:")
 
     for memory in store.search(("tim",)):
