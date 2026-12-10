@@ -1,6 +1,8 @@
 import json
+import runpy
 import unittest
 from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -8,6 +10,57 @@ from langgraph.runtime import Runtime
 from langgraph.store.memory import InMemoryStore
 
 import automatic_memory_demo as demo
+
+
+class MainDemoTests(unittest.TestCase):
+    def test_main_runs_tim_and_alex_examples_and_keeps_recall_context_separate(self):
+        def extract(message):
+            if message.startswith("My name is "):
+                name = "Tim" if "Tim." in message else "Alex"
+                return {
+                    "memories": [{
+                        "category": "profile",
+                        "key": "name",
+                        "value": name,
+                        "evidence": f"My name is {name}.",
+                        "reason": "Useful for future conversations.",
+                    }],
+                    "status": "completed",
+                }
+            return {"memories": [], "status": "completed"}
+
+        with (
+            patch("memory_extraction_agent.extract_memories", side_effect=extract) as extractor,
+            patch("research_agent.model") as model,
+            patch("builtins.print") as print_message,
+        ):
+            model.invoke.side_effect = [
+                AIMessage(content=f"Reply {index}") for index in range(5)
+            ]
+            runpy.run_path(str(Path(demo.__file__)), run_name="__main__")
+
+        self.assertEqual(extractor.call_count, 5)
+        self.assertEqual(model.invoke.call_count, 5)
+        requests = [call.args[0] for call in model.invoke.call_args_list]
+        self.assertEqual(
+            [message.content for message in requests[2][2:]],
+            [
+                "My name is Alex. I prefer Rust and I am building NewsFinder.",
+                "Reply 1",
+                "I prefer PostgreSQL for my projects.",
+            ],
+        )
+        for request, user_id, name in (
+            (requests[3], "tim", "Tim"),
+            (requests[4], "alex", "Alex"),
+        ):
+            memories = json.loads(request[1].content.split("\n", 1)[1])
+            self.assertEqual([memory["namespace"] for memory in memories], [[user_id, "profile"]])
+            self.assertEqual([memory["value"]["value"] for memory in memories], [name])
+            self.assertEqual(len(request[2:]), 1)
+        print_message.assert_any_call("\nAssistant response:")
+        print_message.assert_any_call("Reply 4")
+        print_message.assert_any_call("\nStored memories for alex:")
 
 
 class ExtractMemoryNodeTests(unittest.TestCase):

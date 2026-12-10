@@ -18,6 +18,7 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.base import BaseStore
 
+DEMO_USERS = ("tim", "alex")
 class AgentState(MessagesState):
     memory_extraction: NotRequired[ExtractionResult]
 
@@ -94,40 +95,55 @@ def chatbot(
     response = model.invoke(messages)
     return {"messages": [response]}
 
+def _validate_user(user_id: str) -> None:
+    if user_id not in DEMO_USERS:
+        raise ValueError("Unknown demo user. Choose tim or alex.")
+
+
+def _validate_thread(user_id: str, thread_id: str) -> None:
+    _validate_user(user_id)
+    owner, separator, conversation_id = thread_id.partition(":")
+    if not separator or owner != user_id or not conversation_id.strip():
+        raise ValueError("Thread does not belong to the specified user or has no conversation ID.")
+
+def send_message(
+        user_id: str,
+        thread_id: str,
+        message: str
+) -> MessagesState:
+    """Send a turn for a known demo user and return the updated conversation state."""
+    _validate_thread(user_id, thread_id)
+    config = {"configurable": {"thread_id": thread_id}}
+    return app.invoke(
+            {"messages": [HumanMessage(content=message)]},
+            config=config,
+            context=Context(user_id=user_id),
+    )
+
 
 if __name__ == "__main__":
 
     store = InMemoryStore()
-
     app = build_graph(store)
 
-    config = {
-        "configurable": {
-            "thread_id": "tim:conversation-001"
-        }
-    }
+    for user_id, thread_id, message in (
+        ("tim", "tim:conversation-001",
+         "My name is Tim. I prefer Python and I am building Atlas."),
+        ("alex", "alex:conversation-001",
+         "My name is Alex. I prefer Rust and I am building NewsFinder."),
+        ("alex", "alex:conversation-001",
+         "I prefer PostgreSQL for my projects."),
+        ("tim", "tim:conversation-002",
+         "What is my name, preferred language and current project?"),
+        ("alex", "alex:conversation-002",
+         "What is my name, preferred language, current project and preferred database?"),
+    ):
+        print(f"\n[{thread_id}] User: {message}")
+        result = send_message(user_id, thread_id, message)
+        print("\nAssistant response:")
+        print(result["messages"][-1].content)
 
-    result = app.invoke(
-        {
-            "messages": [
-                HumanMessage(
-                    content="I prefer Python for my AI projects."
-                )
-            ]
-        },
-        config=config,
-        context=Context(user_id="tim")
-    )
-
-    print("\nAssistant response:")
-    print(result["messages"][-1].content)
-
-    print("\nFinal graph state:")
-    print(result)
-
-    print("\nStored memories:")
-
-    for memory in store.search(("tim",)):
-        print(memory.namespace)
-        print(memory.key)
-        print(memory.value)
+    for user_id in DEMO_USERS:
+        print(f"\nStored memories for {user_id}:")
+        for memory in store.search((user_id,)):
+            print(memory.namespace, memory.key, memory.value)
