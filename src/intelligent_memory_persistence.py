@@ -44,9 +44,17 @@ def persist_memory(
         if existing_memory is None:
             raise RuntimeError("A memory conflict requires an existing record.")
         classification = classify_conflict(
-            existing_memory,
-            incoming_memory,
-            user_message,
+            existing_memory={
+                "category": category,
+                "key": canonical_key,
+                "value": existing_memory["value"]
+            },
+            incoming_memory={
+                "category": category,
+                "key": canonical_key,
+                "value": incoming_memory["value"]
+            },
+            user_message=user_message
         )
         if classification["status"] == "failed":
             reason = (
