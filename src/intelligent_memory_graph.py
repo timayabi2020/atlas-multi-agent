@@ -1,10 +1,11 @@
 from typing import Literal, NotRequired
 
 from langgraph.graph import MessagesState
-from langgraph.store.base import BaseStore
+from langgraph.store.base import BaseStore, SearchItem
 from langgraph.store.memory import InMemoryStore
 from langchain_core.runnables import RunnableConfig
 from langchain_core.messages import HumanMessage
+from cross_conversation_memory_demo import format_memories
 
 from memory_extraction_agent import (
     extract_memories,
@@ -124,6 +125,23 @@ def persist_memory_node(
     ]
     return {"memory_persistence": results}
 
+def format_user_memories(
+    user_id: str,
+    store: BaseStore
+) -> str:
+    """Return all of one user's namespaces, keys, and stored values as JSON data."""
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ValueError("user_id must be a nonblank string.")
+
+    memories: list[SearchItem] = []
+    offset = 0
+    page_size = 100
+    while True:
+        page = store.search((user_id,), limit=page_size, offset=offset)
+        memories.extend(page)
+        if len(page) < page_size:
+            return format_memories(memories)
+        offset += len(page)
 
 def run_deletion_node_experiments() -> None:
     """Run five independent live-model cases, checking stored data and state resets."""
