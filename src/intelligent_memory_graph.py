@@ -1,4 +1,5 @@
 import json
+import uuid
 from typing import Literal, NotRequired
 
 from langgraph.graph import MessagesState
@@ -8,6 +9,9 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from cross_conversation_memory_demo import format_memories
 from research_agent import model
+from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from memory_extraction_agent import (
     extract_memories,
@@ -212,7 +216,14 @@ For no_deletion, no deletion was requested. For not_found, the target was absent
 For clarification_required, ask for the intended target without guessing.
 For unsupported, explain that only single-memory deletion is supported.
 For failed extraction or deletion, explain that the operation failed; never claim
-success. Missing operation results do not establish that anything was saved or
+success. Even if the store is empty, a failed deletion classification must be
+described as a classification failure with no deletion performed, not replaced
+with a claim that the deletion succeeded or was safely classified.
+If deletion.status is failed, begin with: "The deletion request could not be
+classified safely, so no memories were deleted." Then explain the supplied reason
+briefly. Do not report unsupported bulk deletion as the actual classification
+outcome when its status is failed.
+Missing operation results do not establish that anything was saved or
 deleted. Deletion affects stored memories, not existing conversation history.
 """
     response = model.invoke([
@@ -285,6 +296,35 @@ def run_deletion_node_experiments() -> None:
         print("PASS: store contents and state resets verified.")
     print("\nAll 5 deletion node experiments passed.")
 
+def route_after_deletion(state: AgentState) -> Literal["extract_memory", "chatbot"]:
+    """Route non-deletion turns to extraction and all other outcomes directly to chat."""
+    deletion = state.get("memory_deletion")
+    if deletion is not None and deletion["status"] == "no_deletion":
+        return "extract_memory"
+    return "chatbot"
+
+
+def build_memory_graph(
+    store: BaseStore,
+    checkpointer: BaseCheckpointSaver
+):
+    """Compile deletion-first memory handling with caller-supplied storage and checkpoints."""
+    workflow = StateGraph(AgentState)
+    workflow.add_node("process_deletion", process_deletion_node)
+    workflow.add_node("extract_memory", extract_memory_node)
+    workflow.add_node("persist_memory", persist_memory_node)
+    workflow.add_node("chatbot", chatbot_node)
+
+    workflow.add_edge(START, "process_deletion")
+    workflow.add_conditional_edges(
+        "process_deletion",
+        route_after_deletion,
+        {"extract_memory": "extract_memory", "chatbot": "chatbot"},
+    )
+    workflow.add_edge("extract_memory", "persist_memory")
+    workflow.add_edge("persist_memory", "chatbot")
+    workflow.add_edge("chatbot", END)
+    return workflow.compile(store=store, checkpointer=checkpointer)
 
 def run_extraction_node_experiments() -> None:
     """Supply deletion outcomes and test extraction without persistence or store changes."""
@@ -607,11 +647,97 @@ def run_chatbot_node_experiments() -> None:
     print("\nAll 10 chatbot cases completed. Semantic wording checks require review.")
 
 
+def run_memory_graph_experiments() -> None:
+    """Run five live turns on one graph/thread, verifying storage and checkpointed history."""
+    store = InMemoryStore()
+    key = "programming_language"
+    namespace = ("tim", "preferences")
+    store.put(("alex", "preferences"), key, {"value": "Go"})
+    expected_store = {(("alex", "preferences"), key): {"value": "Go"}}
+    app = build_memory_graph(store, InMemorySaver())
+    config: RunnableConfig = {
+        "configurable": {"user_id": "tim", "thread_id": f"tim:{uuid.uuid4()}"},
+    }
+    turns = [
+        ("I prefer Python.", "Create memory"),
+        ("I now prefer Java.", "Update memory"),
+        ("What is my preferred programming language?", "Recall Java"),
+        ("Forget my preferred programming language.", "Delete memory"),
+        ("Forget everything about me.", "No mutation; explain actual classification outcome"),
+    ]
+    history = []
+    print("Five live turns using one graph, memory store, and checkpointed conversation.")
+    for number, (message, expectation) in enumerate(turns, start=1):
+        print(f"\nTurn {number}: {message}")
+        print("Expected outcome:", expectation)
+        human = HumanMessage(content=message)
+        result = app.invoke({"messages": [human]}, config)
+        deletion = result["memory_deletion"]
+        persistence = result["memory_persistence"]
+        extraction = result["memory_extraction"]
+        response = result["messages"][-1]
+        print("Memory operations:", format_memory_operations(result))
+        print("Assistant:", response.content)
+        assert isinstance(response, AIMessage) and response.content, "Expected a new AI reply."
+        history.extend([human, response])
+        assert result["messages"] == history, f"Turn {number}: conversation history was lost or duplicated."
+        assert app.get_state(config).values["messages"] == history
+        if number in (1, 2):
+            operation = "CREATE" if number == 1 else "UPDATE"
+            value = "Python" if number == 1 else "Java"
+            assert deletion["status"] == "no_deletion"
+            assert extraction is not None and extraction["status"] == "completed"
+            assert len(extraction["memories"]) == 1, "Expected one language candidate."
+            candidate = extraction["memories"][0]
+            assert (candidate["category"], candidate["key"], candidate["value"]) == (
+                "preferences", key, value,
+            )
+            assert len(persistence) == 1 and persistence[0]["operation"] == operation, (
+                f"Turn {number}: expected {operation}, got {persistence}"
+            )
+            expected_store[(namespace, key)] = {
+                field: value for field, value in candidate.items() if field not in ("category", "key")
+            } | {"source": "automatic_extraction"}
+        elif number == 3:
+            assert deletion["status"] == "no_deletion"
+            assert extraction is not None and extraction["status"] == "completed"
+            assert extraction["memories"] == [] and persistence == []
+            assert isinstance(response.content, str) and "java" in response.content.lower(), (
+                "Recall response must mention Java; review the wording for correct recall."
+            )
+        elif number == 4:
+            assert deletion["status"] == "deleted" and deletion["deleted_count"] == 1
+            assert (deletion["category"], deletion["key"]) == ("preferences", key)
+            assert extraction is None and persistence == []
+            del expected_store[(namespace, key)]
+        else:
+            assert deletion["status"] in (
+                "no_deletion", "not_found", "clarification_required", "unsupported", "failed",
+            ), (
+                f"Turn 5: unexpected classification outcome: {deletion}"
+            )
+            assert deletion["deleted_count"] == 0 and persistence == []
+            print("No Tim records remain; the actual classification outcome is shown above.")
+            if deletion["status"] == "failed":
+                print("Classification failed explicitly; no deletion was performed.")
+        actual = {
+            (memory.namespace, memory.key): memory.value
+            for memory in store.search((), limit=100)
+        }
+        assert actual == expected_store, f"Turn {number}: exact stored records or metadata differ."
+        print("PASS: operations, exact stored records, user isolation, and history verified.")
+    print("\nAll 5 graph turns passed operation/storage checks; classification failures, if any, are reported above.")
+
+
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Run live intelligent-memory node experiments.")
     demos = parser.add_mutually_exclusive_group()
+    demos.add_argument(
+        "--mermaid", action="store_true",
+        help="Initialize the graph and print its Mermaid representation without running experiments.",
+    )
     demos.add_argument(
         "--extraction-demo", action="store_true",
         help="Run the eight extraction cases instead of the five deletion cases.",
@@ -624,8 +750,17 @@ if __name__ == "__main__":
         "--chatbot-demo", action="store_true",
         help="Run the ten chatbot response scenarios instead of the five deletion cases.",
     )
+    demos.add_argument(
+        "--graph-demo", action="store_true",
+        help="Run the five-turn end-to-end memory graph conversation.",
+    )
     args = parser.parse_args()
-    if args.chatbot_demo:
+    if args.graph_demo:
+        run_memory_graph_experiments()
+    elif args.mermaid:
+        app = build_memory_graph(InMemoryStore(), InMemorySaver())
+        print(app.get_graph().draw_mermaid())
+    elif args.chatbot_demo:
         run_chatbot_node_experiments()
     elif args.persistence_demo:
         run_persistence_node_experiments()

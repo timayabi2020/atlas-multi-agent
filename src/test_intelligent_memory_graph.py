@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 
 import intelligent_memory_graph as demo
@@ -657,6 +658,161 @@ class ChatbotNodeTests(unittest.TestCase):
                     {"messages": [HumanMessage(content="Hello.")]},
                     {"configurable": {"user_id": "tim"}}, store=InMemoryStore(),
                 )
+
+
+class BuildMemoryGraphTests(unittest.TestCase):
+    def test_five_turn_runner_executes_full_graph_with_one_thread_and_real_storage(self):
+        def classify(message, inventory):
+            if message.startswith("Forget my preferred"):
+                intent, category, key = "delete_single", "preferences", "programming_language"
+            elif message == "Forget everything about me.":
+                self.assertEqual(inventory, [])
+                return {
+                    "status": "failed", "intent": "ambiguous", "category": None,
+                    "key": None, "reason": "No deletion authorized.", "evidence": "",
+                    "error": "The deletion target is absent from the inventory.",
+                }
+            else:
+                intent, category, key = "no_deletion", None, None
+            return {
+                "status": "completed", "intent": intent, "category": category,
+                "key": key, "reason": "Mocked intent.", "evidence": message,
+            }
+
+        def extract(message):
+            value = "Python" if message == "I prefer Python." else "Java" if message == "I now prefer Java." else None
+            return {
+                "status": "completed",
+                "memories": [] if value is None else [{
+                    "category": "preferences", "key": "programming_language",
+                    "value": value, "reason": "Durable preference.", "evidence": message,
+                }],
+            }
+
+        with patch(
+            "intelligent_memory_deletion.classify_deletion_intent", side_effect=classify
+        ) as classify_intent, patch.object(demo, "extract_memories", side_effect=extract) as extractor, patch(
+            "intelligent_memory_persistence.classify_conflict",
+            return_value={
+                "status": "completed", "classification": "confirmed_change",
+                "reason": "Preference changed.", "evidence": "I now prefer Java.",
+            },
+        ) as conflict, patch.object(demo, "model") as model, patch("builtins.print"):
+            model.invoke.side_effect = [
+                AIMessage(content="Saved Python."),
+                AIMessage(content="Updated to Java."),
+                AIMessage(content="Your preferred language is Java."),
+                AIMessage(content="Removed your saved language."),
+                AIMessage(content="There are no stored memories to delete."),
+            ]
+            demo.run_memory_graph_experiments()
+        self.assertEqual(classify_intent.call_count, 5)
+        self.assertEqual(extractor.call_count, 3)
+        conflict.assert_called_once()
+        self.assertEqual(model.invoke.call_count, 5)
+
+    def test_non_deletion_persists_before_chat_then_deletion_skips_extraction_and_resets_state(self):
+        store = InMemoryStore()
+        store.put(("alex", "preferences"), "programming_language", {"value": "Rust"})
+        checkpointer = InMemorySaver()
+        app = demo.build_memory_graph(store, checkpointer)
+        config = {"configurable": {"user_id": "tim", "thread_id": "tim:graph-test"}}
+        initial = HumanMessage(content="I prefer Python.")
+        deletion_message = HumanMessage(content="Forget my preferred language.")
+        replies = [AIMessage(content="Saved Python."), AIMessage(content="Removed your preference.")]
+        with patch(
+            "intelligent_memory_deletion.classify_deletion_intent",
+            side_effect=[
+                {
+                    "status": "completed", "intent": "no_deletion",
+                    "category": None, "key": None, "reason": "Not a deletion.",
+                    "evidence": "",
+                },
+                {
+                    "status": "completed", "intent": "delete_single",
+                    "category": "preferences", "key": "programming_language",
+                    "reason": "Explicit deletion.", "evidence": deletion_message.content,
+                },
+            ],
+        ), patch.object(demo, "extract_memories", return_value={
+            "status": "completed",
+            "memories": [{
+                "category": "preferences", "key": "programming_language", "value": "Python",
+                "reason": "Durable preference.", "evidence": initial.content,
+            }],
+        }) as extract, patch.object(demo, "model") as model, patch("builtins.print"):
+            model.invoke.side_effect = replies
+            first = app.invoke({"messages": [initial]}, config)
+            self.assertEqual(first["memory_persistence"][0]["operation"], "CREATE")
+            self.assertEqual(first["messages"], [initial, replies[0]])
+            self.assertEqual(
+                store.get(("tim", "preferences"), "programming_language").value["value"], "Python"
+            )
+            second = app.invoke({"messages": [deletion_message]}, config)
+        extract.assert_called_once_with(initial.content)
+        self.assertEqual(second["memory_deletion"]["status"], "deleted")
+        self.assertIsNone(second["memory_extraction"])
+        self.assertEqual(second["memory_persistence"], [])
+        self.assertEqual(second["messages"], [initial, replies[0], deletion_message, replies[1]])
+        self.assertIsNone(store.get(("tim", "preferences"), "programming_language"))
+        self.assertEqual(
+            store.get(("alex", "preferences"), "programming_language").value, {"value": "Rust"}
+        )
+        requests = [call.args[0] for call in model.invoke.call_args_list]
+        first_memories = json.loads(requests[0][1].content.removeprefix(
+            "Current stored memories (JSON data):\n"
+        ).split("\nCurrent-turn memory operations (JSON data):\n", 1)[0])
+        self.assertEqual(first_memories[0]["value"]["value"], "Python")
+        self.assertTrue(requests[1][1].content.startswith("Current stored memories (JSON data):\n[]\n"))
+        self.assertEqual(app.get_state(config).values["messages"], second["messages"])
+        self.assertIsNotNone(checkpointer.get_tuple(config))
+
+    def test_all_non_no_deletion_statuses_route_directly_to_chat_without_writes(self):
+        for status in ("deleted", "not_found", "clarification_required", "unsupported", "failed"):
+            with self.subTest(status=status):
+                store = InMemoryStore()
+                store.put(("tim", "profile"), "name", {"value": "Tim"})
+                reply = AIMessage(content="Deletion outcome explained.")
+                with patch.object(demo, "process_memory_deletion", return_value={
+                    "status": status, "intent": "ambiguous", "category": None,
+                    "key": None, "deleted_count": 0, "reason": "Supplied outcome.",
+                }), patch.object(demo, "extract_memories") as extract, patch.object(
+                    demo, "persist_memory"
+                ) as persist, patch.object(demo, "model") as model:
+                    model.invoke.return_value = reply
+                    app = demo.build_memory_graph(store, InMemorySaver())
+                    result = app.invoke(
+                        {"messages": [HumanMessage(content="Forget that.")]},
+                        {"configurable": {"user_id": "tim", "thread_id": f"tim:{status}"}},
+                    )
+                extract.assert_not_called()
+                persist.assert_not_called()
+                model.invoke.assert_called_once()
+                self.assertEqual(result["memory_deletion"]["status"], status)
+                self.assertIsNone(result["memory_extraction"])
+                self.assertEqual(result["memory_persistence"], [])
+                self.assertEqual(result["messages"][-1], reply)
+                self.assertEqual(store.get(("tim", "profile"), "name").value, {"value": "Tim"})
+
+    def test_failed_extraction_is_reported_to_chat_without_persistence(self):
+        store = InMemoryStore()
+        with patch.object(demo, "process_memory_deletion", return_value={
+            "status": "no_deletion", "intent": "no_deletion", "category": None,
+            "key": None, "deleted_count": 0, "reason": "No deletion requested.",
+        }), patch.object(demo, "extract_memories", return_value={
+            "status": "failed", "memories": [], "error": "Provider unavailable.",
+        }), patch.object(demo, "persist_memory") as persist, patch.object(demo, "model") as model:
+            model.invoke.return_value = AIMessage(content="Memory extraction failed.")
+            app = demo.build_memory_graph(store, InMemorySaver())
+            result = app.invoke(
+                {"messages": [HumanMessage(content="I prefer Python.")]},
+                {"configurable": {"user_id": "tim", "thread_id": "tim:extraction-failure"}},
+            )
+        persist.assert_not_called()
+        self.assertEqual(result["memory_extraction"]["status"], "failed")
+        self.assertEqual(result["memory_persistence"], [])
+        self.assertEqual(store.search(("tim",)), [])
+        self.assertIn("Provider unavailable.", model.invoke.call_args.args[0][1].content)
 
 
 if __name__ == "__main__":
