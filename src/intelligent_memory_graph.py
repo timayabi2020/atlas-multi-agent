@@ -86,6 +86,44 @@ def extract_memory_node(
     extraction_result = extract_memories(latest_message.content)
     return {"memory_extraction": extraction_result}
 
+def persist_memory_node(
+    state: AgentState,
+    config: RunnableConfig,
+    *,
+    store: BaseStore
+) -> dict[str, list[MemoryPersistenceResult]]:
+    """Persist completed extraction candidates only on non-deletion turns.
+
+    Store failures propagate; writes are sequential rather than transactional.
+    """
+    deletion_result = state.get("memory_deletion")
+    if deletion_result is None or deletion_result["status"] != "no_deletion":
+        return {}
+    extraction_result = state.get("memory_extraction")
+    if extraction_result is None or extraction_result["status"] != "completed":
+        return {}
+
+    user_id = config.get("configurable", {}).get("user_id")
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ValueError("Configuration must contain a nonblank user_id string.")
+
+    messages = state["messages"]
+    if not messages:
+        raise ValueError("Memory persistence requires at least one message.")
+    latest_message = messages[-1]
+    if not isinstance(latest_message, HumanMessage):
+        raise TypeError("The latest message must be a HumanMessage for memory persistence.")
+    if not isinstance(latest_message.content, str):
+        raise TypeError("The latest human message must contain text as a string.")
+    if not latest_message.content.strip():
+        raise ValueError("The latest human message must not be blank.")
+
+    results = [
+        persist_memory(user_id, candidate, latest_message.content, store)
+        for candidate in extraction_result["memories"]
+    ]
+    return {"memory_persistence": results}
+
 
 def run_deletion_node_experiments() -> None:
     """Run five independent live-model cases, checking stored data and state resets."""
@@ -221,16 +259,165 @@ def run_extraction_node_experiments() -> None:
     print("\nAll 8 extraction node experiments passed.")
 
 
+def run_persistence_node_experiments() -> None:
+    """Run six sequential persistence cases and seven independent defensive cases."""
+    config: RunnableConfig = {"configurable": {"user_id": "tim"}}
+    deletion: DeletionExecutionResult = {
+        "status": "no_deletion", "intent": "no_deletion",
+        "category": None, "key": None, "deleted_count": 0,
+        "reason": "Supplied non-deletion outcome.",
+    }
+    namespace = ("tim", "preferences")
+    key = "programming_language"
+    store = InMemoryStore()
+    store.put(("alex", "preferences"), key, {"value": "Go"})
+    expected_store = {(("alex", "preferences"), key): {"value": "Go"}}
+    sequential = [
+        ("I prefer Python.", "Python", "CREATE", "Python"),
+        ("Python is my preferred language.", "Python", "NO_OP", "Python"),
+        ("I might switch to Java.", "Java", "CONFLICT", "Python"),
+        ("I now prefer Java.", "Java", "UPDATE", "Java"),
+        ("My colleague prefers Rust.", "Rust", "CONFLICT", "Java"),
+        ("Actually, I now prefer Rust.", "Rust", "UPDATE", "Rust"),
+    ]
+    print("Deletion/extraction results are fixtures; conflicts use the live classifier.")
+    print("\nPart A: six sequential cases using the same store.")
+    for number, (message, value, operation, stored_language) in enumerate(sequential, start=1):
+        state: AgentState = {
+            "messages": [HumanMessage(content=message)],
+            "memory_deletion": deletion,
+            "memory_extraction": {
+                "status": "completed",
+                "memories": [{
+                    "category": "preferences", "key": key, "value": value,
+                    "evidence": message, "reason": "Supplied persistence candidate.",
+                }],
+            },
+        }
+        update = persist_memory_node(state, config, store=store)
+        results = update["memory_persistence"]
+        if operation in ("CREATE", "UPDATE"):
+            expected_store[(namespace, key)] = {
+                "value": value, "evidence": message,
+                "reason": "Supplied persistence candidate.", "source": "automatic_extraction",
+            }
+        actual = {
+            (memory.namespace, memory.key): memory.value
+            for memory in store.search((), limit=100)
+        }
+        stored = store.get(namespace, key)
+        print(f"\nExperiment {number}: {message}")
+        print("Expected operation:", operation)
+        print("Actual results:", results)
+        print("Expected / actual language:", stored_language, "/", None if stored is None else stored.value["value"])
+        assert len(results) == 1 and results[0]["operation"] == operation, (
+            f"Experiment {number}: expected one {operation} result, got {results}"
+        )
+        assert results[0]["category"] == "preferences" and results[0]["key"] == key
+        assert stored is not None and stored.value["value"] == stored_language
+        assert actual == expected_store, (
+            f"Experiment {number}: exact stored records or metadata differ."
+        )
+        print("PASS: exact store contents verified, including Alex's unchanged memory.")
+
+    message = "My name is Tim. I prefer Python and I am building Atlas."
+    extraction: ExtractionResult = {
+        "status": "completed",
+        "memories": [
+            {
+                "category": "profile", "key": "name", "value": "Tim",
+                "evidence": "My name is Tim.", "reason": "Supplied name candidate.",
+            },
+            {
+                "category": "preferences", "key": key, "value": "Python",
+                "evidence": "I prefer Python", "reason": "Supplied language candidate.",
+            },
+            {
+                "category": "projects", "key": "current_project", "value": "Atlas",
+                "evidence": "I am building Atlas", "reason": "Supplied project candidate.",
+            },
+        ],
+    }
+    scenarios = [
+        "Three new extracted memories",
+        "Empty extracted memories",
+        "Failed extraction",
+        "Missing extraction result",
+        "Successful deletion with stale extraction",
+        "Failed deletion with valid extraction",
+        "Missing deletion result",
+    ]
+    print("\nPart B: a fresh store for every defensive case.")
+    for number, scenario in enumerate(scenarios, start=7):
+        store = InMemoryStore()
+        state = {
+            "messages": [HumanMessage(content=message)],
+            "memory_deletion": deletion,
+            "memory_extraction": extraction,
+        }
+        if number == 8:
+            state["memory_extraction"] = {"status": "completed", "memories": []}
+        elif number == 9:
+            state["memory_extraction"] = {
+                "status": "failed", "memories": [], "error": "Supplied extraction failure.",
+            }
+        elif number == 10:
+            del state["memory_extraction"]
+        elif number == 11:
+            state["memory_deletion"] = {
+                **deletion, "status": "deleted", "intent": "delete_single",
+                "category": "preferences", "key": key, "deleted_count": 1,
+            }
+        elif number == 12:
+            state["memory_deletion"] = {**deletion, "status": "failed", "intent": "ambiguous"}
+        elif number == 13:
+            del state["memory_deletion"]
+        update = persist_memory_node(state, config, store=store)
+        results = update.get("memory_persistence", [])
+        actual = {
+            (memory.namespace, memory.key): memory.value
+            for memory in store.search((), limit=100)
+        }
+        print(f"\nExperiment {number}: {scenario}")
+        print("Actual results:", results)
+        if number == 7:
+            assert len(results) == 3 and all(item["operation"] == "CREATE" for item in results)
+            assert {(item["category"], item["key"]) for item in results} == {
+                (item["category"], item["key"]) for item in extraction["memories"]
+            }
+            expected = {
+                (("tim", item["category"]), item["key"]): {
+                    field: value for field, value in item.items() if field not in ("category", "key")
+                } | {"source": "automatic_extraction"}
+                for item in extraction["memories"]
+            }
+            assert actual == expected, "Three CREATE results must match three actual stored records."
+        else:
+            assert update == ({"memory_persistence": []} if number == 8 else {}), (
+                f"Experiment {number}: expected empty results, got {update}"
+            )
+            assert actual == {}, f"Experiment {number}: defensive case unexpectedly wrote memories."
+        print("PASS: results and actual store contents verified.")
+    print("\nAll 13 persistence node experiments passed.")
+
+
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Run live intelligent-memory node experiments.")
-    parser.add_argument(
+    demos = parser.add_mutually_exclusive_group()
+    demos.add_argument(
         "--extraction-demo", action="store_true",
         help="Run the eight extraction cases instead of the five deletion cases.",
     )
+    demos.add_argument(
+        "--persistence-demo", action="store_true",
+        help="Run the thirteen persistence cases instead of the five deletion cases.",
+    )
     args = parser.parse_args()
-    if args.extraction_demo:
+    if args.persistence_demo:
+        run_persistence_node_experiments()
+    elif args.extraction_demo:
         run_extraction_node_experiments()
     else:
         run_deletion_node_experiments()

@@ -248,5 +248,155 @@ class ExtractMemoryNodeTests(unittest.TestCase):
                 extract.assert_not_called()
 
 
+class PersistMemoryNodeTests(unittest.TestCase):
+    def test_persistence_runner_exercises_live_conflict_path_and_defensive_cases(self):
+        labels = ["tentative_change", "confirmed_change", "unrelated_information", "explicit_correction"]
+        with patch(
+            "intelligent_memory_persistence.classify_conflict",
+            side_effect=[
+                {
+                    "status": "completed", "classification": label,
+                    "reason": "Mocked conflict classification.", "evidence": "",
+                }
+                for label in labels
+            ],
+        ) as classify, patch.object(
+            demo, "persist_memory", wraps=demo.persist_memory
+        ) as persist, patch("builtins.print"):
+            demo.run_persistence_node_experiments()
+        self.assertEqual(classify.call_count, 4)
+        self.assertEqual(persist.call_count, 9)
+
+    def setUp(self):
+        self.store = InMemoryStore()
+        self.config = {"configurable": {"user_id": "tim"}}
+        self.state: demo.AgentState = {
+            "messages": [
+                HumanMessage(content="Earlier message."),
+                AIMessage(content="Earlier reply."),
+                HumanMessage(content="  My name is Tim. I prefer Python.  "),
+            ],
+            "memory_deletion": {
+                "status": "no_deletion", "intent": "no_deletion",
+                "category": None, "key": None, "deleted_count": 0,
+                "reason": "Not a deletion request.",
+            },
+            "memory_extraction": {
+                "status": "completed",
+                "memories": [
+                    {
+                        "category": "profile", "key": "name", "value": "Tim",
+                        "evidence": "My name is Tim.", "reason": "Durable fact.",
+                    },
+                    {
+                        "category": "preferences", "key": "programming_language",
+                        "value": "Python", "evidence": "I prefer Python.",
+                        "reason": "Durable preference.",
+                    },
+                ],
+            },
+        }
+
+    def test_persists_all_candidates_in_order_and_preserves_input_state(self):
+        original = deepcopy(self.state)
+        results = [
+            {"category": "profile", "key": "name", "operation": "CREATE", "reason": "New fact."},
+            {
+                "category": "preferences", "key": "programming_language",
+                "operation": "CONFLICT", "reason": "Unresolved conflict.",
+            },
+        ]
+        with patch.object(demo, "persist_memory", side_effect=results) as persist:
+            update = demo.persist_memory_node(self.state, self.config, store=self.store)
+        self.assertEqual(update, {"memory_persistence": results})
+        self.assertEqual(
+            [call.args for call in persist.call_args_list],
+            [
+                ("tim", candidate, self.state["messages"][-1].content, self.store)
+                for candidate in self.state["memory_extraction"]["memories"]
+            ],
+        )
+        self.assertEqual(self.state, original)
+
+    def test_skips_disallowed_deletion_or_missing_failed_extraction(self):
+        cases = []
+        for status in ("deleted", "not_found", "clarification_required", "unsupported", "failed"):
+            state = deepcopy(self.state)
+            state["memory_deletion"]["status"] = status
+            cases.append(state)
+        for field in ("memory_deletion", "memory_extraction"):
+            for missing in (True, False):
+                state = deepcopy(self.state)
+                if missing:
+                    del state[field]
+                else:
+                    state[field] = None
+                cases.append(state)
+        state = deepcopy(self.state)
+        state["memory_extraction"] = {
+            "status": "failed", "memories": [], "error": "Provider unavailable.",
+        }
+        cases.append(state)
+        for state in cases:
+            with self.subTest(state=state), patch.object(demo, "persist_memory") as persist:
+                self.assertEqual(demo.persist_memory_node(state, {}, store=self.store), {})
+                persist.assert_not_called()
+
+    def test_validates_user_and_latest_message_before_writing(self):
+        for config in ({}, {"configurable": {}}, *(
+            {"configurable": {"user_id": value}} for value in (None, "", " ", 123)
+        )):
+            with self.subTest(config=config), patch.object(demo, "persist_memory") as persist:
+                with self.assertRaisesRegex(ValueError, "nonblank user_id"):
+                    demo.persist_memory_node(self.state, config, store=self.store)
+                persist.assert_not_called()
+        for messages, error, description in (
+            ([], ValueError, "at least one message"),
+            ([HumanMessage(content="Earlier"), AIMessage(content="Reply")], TypeError, "HumanMessage"),
+            ([HumanMessage(content=[{"type": "text", "text": "I prefer Python."}])],
+             TypeError, "text as a string"),
+            ([HumanMessage(content=" \n ")], ValueError, "must not be blank"),
+        ):
+            with self.subTest(description=description), patch.object(demo, "persist_memory") as persist:
+                state = deepcopy(self.state)
+                state["messages"] = messages
+                with self.assertRaisesRegex(error, description):
+                    demo.persist_memory_node(state, self.config, store=self.store)
+                persist.assert_not_called()
+
+    def test_empty_completed_extraction_returns_empty_results_without_writes(self):
+        self.state["memory_extraction"] = {"status": "completed", "memories": []}
+        with patch.object(demo, "persist_memory") as persist:
+            self.assertEqual(
+                demo.persist_memory_node(self.state, self.config, store=self.store),
+                {"memory_persistence": []},
+            )
+            persist.assert_not_called()
+
+    def test_real_persistence_creates_and_then_no_ops_without_changing_other_user(self):
+        self.store.put(("alex", "preferences"), "programming_language", {"value": "Rust"})
+        original = deepcopy(self.state)
+        with patch("builtins.print"):
+            first = demo.persist_memory_node(self.state, self.config, store=self.store)
+            second = demo.persist_memory_node(self.state, self.config, store=self.store)
+        self.assertEqual([item["operation"] for item in first["memory_persistence"]], ["CREATE", "CREATE"])
+        self.assertEqual([item["operation"] for item in second["memory_persistence"]], ["NO_OP", "NO_OP"])
+        self.assertEqual(self.store.get(("tim", "profile"), "name").value["value"], "Tim")
+        self.assertEqual(
+            self.store.get(("tim", "preferences"), "programming_language").value["value"], "Python"
+        )
+        self.assertEqual(
+            self.store.get(("alex", "preferences"), "programming_language").value, {"value": "Rust"}
+        )
+        self.assertEqual(self.state, original)
+
+    def test_persistence_failure_propagates_without_success_update(self):
+        original = deepcopy(self.state)
+        with patch.object(demo, "persist_memory", side_effect=RuntimeError("Store unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "Store unavailable"):
+                demo.persist_memory_node(self.state, self.config, store=self.store)
+        self.assertEqual(self.state, original)
+
+
 if __name__ == "__main__":
     unittest.main()
