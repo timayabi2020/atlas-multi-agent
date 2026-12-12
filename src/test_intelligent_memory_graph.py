@@ -453,5 +453,71 @@ class FormatUserMemoriesTests(unittest.TestCase):
                 demo.format_user_memories("tim", InMemoryStore())
 
 
+class FormatMemoryOperationsTests(unittest.TestCase):
+    def test_preserves_operation_outcomes_and_summarizes_candidates_without_mutation(self):
+        state: demo.AgentState = {
+            "messages": [HumanMessage(content="Private conversation text not needed in summary.")],
+            "memory_deletion": {
+                "status": "no_deletion", "intent": "no_deletion",
+                "category": None, "key": None, "deleted_count": 0,
+                "reason": 'No deletion requested.\n"Quoted text"',
+            },
+            "memory_persistence": [
+                {"category": "profile", "key": "name", "operation": "CREATE", "reason": "New fact."},
+                {
+                    "category": "preferences", "key": "programming_language",
+                    "operation": "CONFLICT", "reason": "Existing memory preserved.",
+                },
+            ],
+            "memory_extraction": {
+                "status": "completed",
+                "memories": [{
+                    "category": "profile", "key": "name", "value": "Tim",
+                    "evidence": "My name is Tim.", "reason": "Durable fact.",
+                }],
+            },
+        }
+        original = deepcopy(state)
+        result = json.loads(demo.format_memory_operations(state))
+        self.assertEqual(result, {
+            "deletion": state["memory_deletion"],
+            "persistence": state["memory_persistence"],
+            "extraction": {"status": "completed", "candidate_count": 1},
+        })
+        self.assertEqual(state, original)
+
+    def test_missing_or_reset_results_have_explicit_empty_summary(self):
+        for state in (
+            {"messages": []},
+            {
+                "messages": [], "memory_deletion": None,
+                "memory_extraction": None, "memory_persistence": [],
+            },
+        ):
+            with self.subTest(state=state):
+                self.assertEqual(json.loads(demo.format_memory_operations(state)), {
+                    "deletion": None, "persistence": [], "extraction": None,
+                })
+
+    def test_retains_deletion_failure_and_extraction_error_without_implying_success(self):
+        state: demo.AgentState = {
+            "messages": [],
+            "memory_deletion": {
+                "status": "failed", "intent": "ambiguous",
+                "category": None, "key": None, "deleted_count": 0,
+                "reason": "Deletion provider failed; no memories were deleted.",
+            },
+            "memory_extraction": {
+                "status": "failed", "memories": [], "error": "Extraction provider unavailable.",
+            },
+        }
+        result = json.loads(demo.format_memory_operations(state))
+        self.assertEqual(result["deletion"], state["memory_deletion"])
+        self.assertEqual(result["persistence"], [])
+        self.assertEqual(result["extraction"], {
+            "status": "failed", "candidate_count": 0, "error": "Extraction provider unavailable.",
+        })
+
+
 if __name__ == "__main__":
     unittest.main()

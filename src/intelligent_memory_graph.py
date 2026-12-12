@@ -1,3 +1,4 @@
+import json
 from typing import Literal, NotRequired
 
 from langgraph.graph import MessagesState
@@ -142,6 +143,31 @@ def format_user_memories(
         if len(page) < page_size:
             return format_memories(memories)
         offset += len(page)
+
+def format_memory_operations(
+        state: AgentState
+) -> str:
+    """Serialize operation outcomes without treating extraction candidates as saved facts."""
+    deletion = state.get("memory_deletion")
+    persistence = state.get("memory_persistence", [])
+    extraction = state.get("memory_extraction")
+    extraction_summary = None
+    if extraction is not None:
+        extraction_summary = {
+            "status": extraction["status"],
+            "candidate_count": len(extraction["memories"]),
+        }
+        if "error" in extraction:
+            extraction_summary["error"] = extraction["error"]
+
+    return json.dumps(
+        {
+            "deletion": deletion,
+            "persistence": persistence,
+            "extraction": extraction_summary,
+        },
+        indent=2,
+    )
 
 def run_deletion_node_experiments() -> None:
     """Run five independent live-model cases, checking stored data and state resets."""
