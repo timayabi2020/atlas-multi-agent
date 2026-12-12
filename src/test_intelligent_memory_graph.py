@@ -519,5 +519,145 @@ class FormatMemoryOperationsTests(unittest.TestCase):
         })
 
 
+class ChatbotNodeTests(unittest.TestCase):
+    def test_chatbot_experiment_runner_supplies_matching_storage_and_operation_outcomes(self):
+        with patch.object(demo, "model") as model, patch("builtins.print"):
+            model.invoke.side_effect = [AIMessage(content=f"Reply {number}") for number in range(10)]
+            demo.run_chatbot_node_experiments()
+        self.assertEqual(model.invoke.call_count, 10)
+        contexts = []
+        for call in model.invoke.call_args_list:
+            memory_json, operation_json = call.args[0][1].content.removeprefix(
+                "Current stored memories (JSON data):\n"
+            ).split("\nCurrent-turn memory operations (JSON data):\n", 1)
+            contexts.append((json.loads(memory_json), json.loads(operation_json)))
+        self.assertEqual(contexts[0][0][0]["value"]["value"], "Python")
+        self.assertEqual(contexts[2][0][0]["value"]["value"], "Java")
+        self.assertEqual(
+            [contexts[index][1]["persistence"][0]["operation"] for index in (1, 2, 3, 4)],
+            ["CREATE", "UPDATE", "NO_OP", "CONFLICT"],
+        )
+        self.assertEqual(contexts[4][0][0]["value"]["value"], "Python")
+        self.assertEqual(
+            [contexts[index][1]["deletion"]["status"] for index in (5, 6, 7, 8)],
+            ["deleted", "clarification_required", "unsupported", "failed"],
+        )
+        self.assertEqual(contexts[5][0], [])
+        self.assertEqual(contexts[8][0][0]["value"]["value"], "Python")
+        self.assertEqual(contexts[9][0], [])
+        self.assertIsNone(contexts[9][1]["deletion"])
+
+    def test_uses_injected_user_store_and_operations_and_returns_only_new_ai_message(self):
+        store = InMemoryStore()
+        store.put(("tim", "preferences"), "programming_language", {"value": "Python"})
+        store.put(("alex", "preferences"), "programming_language", {"value": "Rust"})
+        state: demo.AgentState = {
+            "messages": [
+                HumanMessage(content="I prefer Python."),
+                AIMessage(content="Noted."),
+                HumanMessage(content="What language do I prefer?"),
+            ],
+            "memory_deletion": {
+                "status": "no_deletion", "intent": "no_deletion",
+                "category": None, "key": None, "deleted_count": 0,
+                "reason": "Ordinary question.",
+            },
+            "memory_persistence": [{
+                "category": "preferences", "key": "programming_language",
+                "operation": "NO_OP", "reason": "Stored value unchanged.",
+            }],
+            "memory_extraction": {"status": "completed", "memories": []},
+        }
+        original = deepcopy(state)
+        response = AIMessage(content="You prefer Python.")
+        with patch.object(demo, "model") as model, patch.object(
+            demo, "format_user_memories", wraps=demo.format_user_memories
+        ) as format_memories, patch.object(
+            demo, "format_memory_operations", wraps=demo.format_memory_operations
+        ) as format_operations:
+            model.invoke.return_value = response
+            update = demo.chatbot_node(state, {"configurable": {"user_id": "tim"}}, store=store)
+        format_memories.assert_called_once_with("tim", store)
+        format_operations.assert_called_once_with(state)
+        model.invoke.assert_called_once()
+        request = model.invoke.call_args.args[0]
+        self.assertEqual(request[0].type, "system")
+        context = request[1].content
+        memory_json, operation_json = context.removeprefix(
+            "Current stored memories (JSON data):\n"
+        ).split("\nCurrent-turn memory operations (JSON data):\n", 1)
+        self.assertEqual(json.loads(memory_json), [{
+            "namespace": ["tim", "preferences"], "key": "programming_language",
+            "value": {"value": "Python"},
+        }])
+        self.assertEqual(json.loads(operation_json)["persistence"], state["memory_persistence"])
+        self.assertEqual(request[2:], state["messages"])
+        self.assertEqual(update, {"messages": [response]})
+        self.assertIs(update["messages"][0], response)
+        self.assertEqual(state, original)
+
+    def test_deleted_memory_is_absent_from_current_context_despite_old_history(self):
+        store = InMemoryStore()
+        state: demo.AgentState = {
+            "messages": [
+                HumanMessage(content="I prefer Python."),
+                AIMessage(content="Saved."),
+                HumanMessage(content="Forget my preferred language."),
+            ],
+            "memory_deletion": {
+                "status": "deleted", "intent": "delete_single",
+                "category": "preferences", "key": "programming_language",
+                "deleted_count": 1, "reason": "Memory removed.",
+            },
+            "memory_extraction": None,
+            "memory_persistence": [],
+        }
+        with patch.object(demo, "model") as model:
+            model.invoke.return_value = AIMessage(content="Your saved preference was removed.")
+            demo.chatbot_node(state, {"configurable": {"user_id": "tim"}}, store=store)
+        request = model.invoke.call_args.args[0]
+        memory_json, operation_json = request[1].content.removeprefix(
+            "Current stored memories (JSON data):\n"
+        ).split("\nCurrent-turn memory operations (JSON data):\n", 1)
+        self.assertEqual(json.loads(memory_json), [])
+        self.assertEqual(json.loads(operation_json)["deletion"]["status"], "deleted")
+        self.assertEqual(request[2:], state["messages"])
+
+    def test_invalid_user_is_rejected_before_retrieval_or_model_call(self):
+        for config in ({}, {"configurable": {}}, *(
+            {"configurable": {"user_id": value}} for value in (None, "", " ", 123)
+        )):
+            with self.subTest(config=config), patch.object(demo, "model") as model, patch.object(
+                demo, "format_user_memories"
+            ) as formatter:
+                with self.assertRaisesRegex(ValueError, "nonblank user_id"):
+                    demo.chatbot_node({"messages": []}, config, store=InMemoryStore())
+                formatter.assert_not_called()
+                model.invoke.assert_not_called()
+
+    def test_store_or_model_failure_propagates_without_success_response(self):
+        state: demo.AgentState = {"messages": [HumanMessage(content="Hello.")]}
+        config = {"configurable": {"user_id": "tim"}}
+        with patch.object(demo, "format_user_memories", side_effect=RuntimeError("Store unavailable")), patch.object(
+            demo, "model"
+        ) as model:
+            with self.assertRaisesRegex(RuntimeError, "Store unavailable"):
+                demo.chatbot_node(state, config, store=InMemoryStore())
+            model.invoke.assert_not_called()
+        with patch.object(demo, "model") as model:
+            model.invoke.side_effect = RuntimeError("Provider unavailable")
+            with self.assertRaisesRegex(RuntimeError, "Provider unavailable"):
+                demo.chatbot_node(state, config, store=InMemoryStore())
+
+    def test_rejects_non_ai_model_response(self):
+        with patch.object(demo, "model") as model:
+            model.invoke.return_value = HumanMessage(content="Invalid response.")
+            with self.assertRaisesRegex(TypeError, "must return an AIMessage"):
+                demo.chatbot_node(
+                    {"messages": [HumanMessage(content="Hello.")]},
+                    {"configurable": {"user_id": "tim"}}, store=InMemoryStore(),
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
