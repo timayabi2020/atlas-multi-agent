@@ -1,7 +1,7 @@
 import json
 import unittest
 from copy import deepcopy
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
@@ -840,6 +840,140 @@ class ValidateThreadOwnershipTests(unittest.TestCase):
                 with self.subTest(user_id=user_id, thread_id=thread_id):
                     with self.assertRaisesRegex(ValueError, "nonblank string"):
                         demo.validate_thread_ownership(user_id, thread_id)
+
+
+class SendMessageTests(unittest.TestCase):
+    def test_validates_and_passes_original_text_and_config_and_returns_full_state(self):
+        app = Mock(spec=demo.CompiledStateGraph)
+        result = {"messages": [AIMessage(content="Reply.")], "memory_persistence": []}
+        app.invoke.return_value = result
+        actual = demo.send_message(app, "tim", "tim:conversation-001", "  I prefer Python.  ")
+        app.invoke.assert_called_once_with(
+            {"messages": [HumanMessage(content="  I prefer Python.  ")]},
+            config={"configurable": {"user_id": "tim", "thread_id": "tim:conversation-001"}},
+        )
+        self.assertIs(actual, result)
+
+    def test_invalid_ownership_or_message_is_rejected_before_graph_invocation(self):
+        cases = [
+            ("tim", "alex:conversation-001", "Hello."),
+            ("tim", "tim:", "Hello."),
+            ("", "tim:conversation-001", "Hello."),
+            ("tim", None, "Hello."),
+        ]
+        cases += [("tim", "tim:conversation-001", value) for value in (None, "", " \n ", 123)]
+        for user_id, thread_id, message in cases:
+            with self.subTest(user_id=user_id, thread_id=thread_id, message=message):
+                app = Mock(spec=demo.CompiledStateGraph)
+                with self.assertRaises(ValueError):
+                    demo.send_message(app, user_id, thread_id, message)
+                app.invoke.assert_not_called()
+
+    def test_same_thread_retains_history_new_thread_retains_only_user_memory(self):
+        app = demo.build_memory_graph(InMemoryStore(), InMemorySaver())
+
+        def extract(message):
+            return {
+                "status": "completed",
+                "memories": [{
+                    "category": "preferences", "key": "programming_language",
+                    "value": "Python", "evidence": message, "reason": "Durable preference.",
+                }] if message == "I prefer Python." else [],
+            }
+
+        with patch.object(demo, "process_memory_deletion", return_value={
+            "status": "no_deletion", "intent": "no_deletion", "category": None,
+            "key": None, "deleted_count": 0, "reason": "No deletion.",
+        }), patch.object(demo, "extract_memories", side_effect=extract), patch.object(
+            demo, "model"
+        ) as model, patch("builtins.print"):
+            model.invoke.side_effect = [
+                AIMessage(content="Saved."), AIMessage(content="Python."),
+                AIMessage(content="Python."), AIMessage(content="I do not know."),
+            ]
+            first = demo.send_message(app, "tim", "tim:first", "I prefer Python.")
+            continued = demo.send_message(app, "tim", "tim:first", "What language do I prefer?")
+            fresh = demo.send_message(app, "tim", "tim:second", "What language do I prefer?")
+            other = demo.send_message(app, "alex", "alex:first", "What language do I prefer?")
+        self.assertEqual(len(first["messages"]), 2)
+        self.assertEqual(len(continued["messages"]), 4)
+        self.assertEqual(len(fresh["messages"]), 2)
+        self.assertEqual(len(other["messages"]), 2)
+        requests = [call.args[0] for call in model.invoke.call_args_list]
+        self.assertEqual([len(request[2:]) for request in requests], [1, 3, 1, 1])
+        for index in (1, 2):
+            memory_json = requests[index][1].content.removeprefix(
+                "Current stored memories (JSON data):\n"
+            ).split("\nCurrent-turn memory operations (JSON data):\n", 1)[0]
+            self.assertEqual(json.loads(memory_json)[0]["value"]["value"], "Python")
+        self.assertTrue(requests[3][1].content.startswith("Current stored memories (JSON data):\n[]\n"))
+
+    def test_graph_errors_propagate(self):
+        app = Mock(spec=demo.CompiledStateGraph)
+        app.invoke.side_effect = RuntimeError("Provider unavailable.")
+        with self.assertRaisesRegex(RuntimeError, "Provider unavailable"):
+            demo.send_message(app, "tim", "tim:conversation-001", "Hello.")
+
+
+class IntegrationExperimentTests(unittest.TestCase):
+    def test_twelve_turn_runner_executes_real_deletion_and_preserves_user_and_thread_isolation(self):
+        def classify(message, inventory):
+            deleting = message == "Forget my preferred programming language."
+            if deleting:
+                self.assertIn({"category": "preferences", "key": "programming_language"}, inventory)
+            return {
+                "status": "completed", "intent": "delete_single" if deleting else "no_deletion",
+                "category": "preferences" if deleting else None,
+                "key": "programming_language" if deleting else None,
+                "reason": "Mocked intent.", "evidence": message,
+            }
+
+        def extract(message):
+            facts = {
+                "I prefer Python and I am building Atlas.": [
+                    ("preferences", "programming_language", "Python"),
+                    ("projects", "current_project", "Atlas"),
+                ],
+                "I prefer Rust and PostgreSQL is my preferred database.": [
+                    ("preferences", "programming_language", "Rust"),
+                    ("preferences", "database_preference", "PostgreSQL"),
+                ],
+                "Actually, I now prefer Java.": [("preferences", "programming_language", "Java")],
+            }.get(message, [])
+            return {"status": "completed", "memories": [
+                {
+                    "category": category, "key": key, "value": value,
+                    "reason": "Explicit durable fact.", "evidence": message,
+                }
+                for category, key, value in facts
+            ]}
+
+        original_delete = InMemoryStore.delete
+        with patch(
+            "intelligent_memory_deletion.classify_deletion_intent", side_effect=classify
+        ) as classifier, patch.object(demo, "extract_memories", side_effect=extract) as extractor, patch(
+            "intelligent_memory_persistence.classify_conflict",
+            return_value={
+                "status": "completed", "classification": "confirmed_change",
+                "reason": "Confirmed preference change.", "evidence": "Actually, I now prefer Java.",
+            },
+        ) as conflict, patch.object(
+            InMemoryStore, "delete", autospec=True, side_effect=original_delete
+        ) as delete, patch.object(demo, "model") as model, patch("builtins.print"):
+            model.invoke.side_effect = [AIMessage(content=reply) for reply in (
+                "Saved Python and Atlas.", "Saved Rust and PostgreSQL.",
+                "Python and Atlas.", "Rust and PostgreSQL.", "Python is unchanged.",
+                "Updated to Java.", "Your current saved preference is Java.", "Rust.",
+                "Removed your saved preference.", "No stored language preference.",
+                "Atlas.", "Rust.",
+            )]
+            demo.run_end_to_end_experiments()
+        self.assertEqual(classifier.call_count, 12)
+        self.assertEqual(extractor.call_count, 11)
+        conflict.assert_called_once()
+        self.assertEqual(model.invoke.call_count, 12)
+        delete.assert_called_once()
+        self.assertEqual(delete.call_args.args[1:], (("tim", "preferences"), "programming_language"))
 
 
 if __name__ == "__main__":
