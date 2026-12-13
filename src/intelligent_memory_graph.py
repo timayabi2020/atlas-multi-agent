@@ -326,6 +326,19 @@ def build_memory_graph(
     workflow.add_edge("chatbot", END)
     return workflow.compile(store=store, checkpointer=checkpointer)
 
+def validate_thread_ownership(
+    user_id: str,
+    thread_id: str
+) -> None:
+    """Check the demo thread's owner prefix; the caller must provide a trusted user ID."""
+    for name, value in (("user_id", user_id), ("thread_id", thread_id)):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{name} must be a nonblank string.")
+
+    owner, separator, conversation_id = thread_id.partition(":")
+    if not separator or owner != user_id or not conversation_id.strip():
+        raise ValueError("Thread does not belong to the specified user or has no conversation ID.")
+
 def run_extraction_node_experiments() -> None:
     """Supply deletion outcomes and test extraction without persistence or store changes."""
     experiments: list[
@@ -655,8 +668,10 @@ def run_memory_graph_experiments() -> None:
     store.put(("alex", "preferences"), key, {"value": "Go"})
     expected_store = {(("alex", "preferences"), key): {"value": "Go"}}
     app = build_memory_graph(store, InMemorySaver())
+    thread_id = f"tim:{uuid.uuid4()}"
+    validate_thread_ownership("tim", thread_id)
     config: RunnableConfig = {
-        "configurable": {"user_id": "tim", "thread_id": f"tim:{uuid.uuid4()}"},
+        "configurable": {"user_id": "tim", "thread_id": thread_id},
     }
     turns = [
         ("I prefer Python.", "Create memory"),

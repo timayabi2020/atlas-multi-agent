@@ -815,5 +815,32 @@ class BuildMemoryGraphTests(unittest.TestCase):
         self.assertIn("Provider unavailable.", model.invoke.call_args.args[0][1].content)
 
 
+class ValidateThreadOwnershipTests(unittest.TestCase):
+    def test_accepts_threads_with_exact_owner_and_nonblank_conversation(self):
+        for user_id, thread_id in (
+            ("tim", "tim:conversation-001"),
+            ("alex", "alex:conversation-001"),
+            ("tim-other", "tim-other:conversation-002"),
+        ):
+            with self.subTest(user_id=user_id, thread_id=thread_id):
+                demo.validate_thread_ownership(user_id, thread_id)
+
+    def test_rejects_another_owner_and_malformed_threads(self):
+        for thread_id in (
+            "alex:conversation-001", "tim-other:conversation-001",
+            "tim", "tim:", "tim: \n ", ":conversation-001",
+        ):
+            with self.subTest(thread_id=thread_id):
+                with self.assertRaisesRegex(ValueError, "does not belong.*or has no conversation ID"):
+                    demo.validate_thread_ownership("tim", thread_id)
+
+    def test_rejects_invalid_user_and_thread_identifiers(self):
+        for invalid in (None, "", " \n ", 123):
+            for user_id, thread_id in ((invalid, "tim:conversation-001"), ("tim", invalid)):
+                with self.subTest(user_id=user_id, thread_id=thread_id):
+                    with self.assertRaisesRegex(ValueError, "nonblank string"):
+                        demo.validate_thread_ownership(user_id, thread_id)
+
+
 if __name__ == "__main__":
     unittest.main()
