@@ -1,10 +1,11 @@
 from typing import TypedDict
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.sqlite import SqliteSaver
+from database_paths import database_path
 
 SIMULATE_FAILURE = True
 # SIMULATE_FAILURE = False
-DB_PATH = "failure_recovery.db"
+DB_PATH = database_path("failure_recovery.db")
 
 class AgentState(TypedDict):
     number: int

@@ -3,6 +3,9 @@ import sqlite3
 from contextlib import closing
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.sqlite import SqliteSaver
+from database_paths import database_path
+
+DB_PATH = database_path("checkpoint.db")
 
 class AgentState(TypedDict):
     number: int
@@ -27,7 +30,7 @@ workflow.add_edge("multiply", END)
 def execute_workflow(thread_id:str, number:int):
 
     with SqliteSaver.from_conn_string(
-        "checkpoint.db"
+        DB_PATH
     ) as memory:
         app = workflow.compile(checkpointer=memory)
 
@@ -43,7 +46,7 @@ def execute_workflow(thread_id:str, number:int):
 
 def retrieve_state(thread_id: str):
     with SqliteSaver.from_conn_string(
-        "checkpoint.db"
+        DB_PATH
     ) as memory:
         app = workflow.compile(checkpointer=memory)
         config = {
@@ -56,7 +59,7 @@ def retrieve_state(thread_id: str):
 def retrieve_history(thread_id: str):
     """Load checkpoint history before closing the database connection."""
     with SqliteSaver.from_conn_string(
-        "checkpoint.db"
+        DB_PATH
     ) as memory:
         app = workflow.compile(checkpointer=memory)
         config = {
@@ -67,7 +70,7 @@ def retrieve_history(thread_id: str):
         return list(app.get_state_history(config))
 
 def inspect_database():
-    # with sqlite3.connect("checkpoint.db") as conn:
+    # with sqlite3.connect(DB_PATH) as conn:
     #     cursor = conn.cursor()
     #     cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
     #     tables = cursor.fetchall()
@@ -79,7 +82,7 @@ def inspect_database():
     4. Number of checkpoints per thread
     5. Checkpoint IDs and their parent IDs"""
 
-    with closing(sqlite3.connect("checkpoint.db")) as conn:
+    with closing(sqlite3.connect(DB_PATH)) as conn:
         cursor = conn.cursor()
 
         # Total number of unique threads
@@ -106,7 +109,7 @@ def inspect_database():
         }
 
 # with SqliteSaver.from_conn_string(
-#     "checkpoint.db"
+#     DB_PATH
 # ) as memory:
 #     app = workflow.compile(checkpointer=memory)
 

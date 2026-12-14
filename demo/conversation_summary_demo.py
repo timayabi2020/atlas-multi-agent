@@ -10,8 +10,9 @@ from langchain_core.messages import HumanMessage, AIMessage, AnyMessage, SystemM
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langchain_core.messages import trim_messages
 from langchain_core.messages.utils import count_tokens_approximately
+from database_paths import database_path
 
-DB_PATH = "conversations.db"
+DB_PATH = database_path("conversations.db")
 MAX_CONTEXT_MESSAGES = 5
 SUMMARY_THRESHOLD = 8
 RECENT_MESSAGES_TO_KEEP = 4

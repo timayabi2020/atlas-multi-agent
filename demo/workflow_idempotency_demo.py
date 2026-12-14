@@ -4,6 +4,7 @@ from contextlib import closing
 from typing import TypedDict, NotRequired
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.sqlite import SqliteSaver
+from database_paths import database_path
 
 class PaymentState(TypedDict):
     payment_id: str
@@ -13,8 +14,8 @@ class PaymentState(TypedDict):
     transaction_id: NotRequired[str]
     status: NotRequired[str]
 
-PAYMENTS_DB = "payments.db"
-PAYMENT_WORKFLOW_DB = "payment_workflow.db"
+PAYMENTS_DB = database_path("payments.db")
+PAYMENT_WORKFLOW_DB = database_path("payment_workflow.db")
 SIMULATE_FAILURE = True
 
 

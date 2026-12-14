@@ -4,6 +4,7 @@
 # add ten to the result regardless of the path taken
 # return the final result
 
+from pathlib import Path
 from typing import TypedDict, Literal, NotRequired
 from langgraph.graph import StateGraph, START, END
 
@@ -60,7 +61,7 @@ result = app.invoke({
     "number": 5
 })
 print(result['result'])
-with open("graph_conditional.png", "wb") as f:
+with Path(__file__).with_name("graph_conditional.png").open("wb") as f:
     f.write(app.get_graph().draw_mermaid_png())
 
 

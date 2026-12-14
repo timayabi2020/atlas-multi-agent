@@ -1,6 +1,9 @@
 from typing import TypedDict
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.sqlite import SqliteSaver
+from database_paths import database_path
+
+DB_PATH = database_path("recovery.db")
 
 class AgentState(TypedDict):
     number: int
@@ -24,7 +27,7 @@ workflow.add_edge("multiply", END)
 
 def execute_workflow(thread_id: str, number: int):
     with SqliteSaver.from_conn_string(
-        "recovery.db"
+        DB_PATH
     ) as memory:
         app = workflow.compile(checkpointer=memory, interrupt_before=["multiply"])
 
@@ -45,7 +48,7 @@ def resume_workflow(thread_id: str):
     Resume connection without supplying any input"""
 
     with SqliteSaver.from_conn_string(
-        "recovery.db"
+        DB_PATH
     ) as memory:
         app = workflow.compile(checkpointer=memory, interrupt_before=["multiply"])
 
@@ -61,7 +64,7 @@ def resume_workflow(thread_id: str):
         )
 
 # with SqliteSaver.from_conn_string(
-#     "recovery.db"
+#     DB_PATH
 # ) as memory:
 #     app = workflow.compile(checkpointer=memory, interrupt_before=["multiply"])
 

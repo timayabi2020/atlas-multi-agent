@@ -1,5 +1,6 @@
 # Build a LangGraph application that accepts a number, doubles it, adds 10 and calculates its square
 
+from pathlib import Path
 from typing import TypedDict, Literal, NotRequired
 from langgraph.graph import StateGraph, START, END
 
@@ -73,5 +74,5 @@ result = app.invoke({
     "number": 5
 })
 print(result['squared'])
-with open("graph.png", "wb") as f:
+with Path(__file__).with_name("graph.png").open("wb") as f:
     f.write(app.get_graph().draw_mermaid_png())
