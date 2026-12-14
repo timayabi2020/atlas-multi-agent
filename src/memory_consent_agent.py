@@ -1,7 +1,7 @@
 import json
 from typing import TypedDict, Literal, NotRequired
 
-from groq import APIError
+from groq import APIError, RateLimitError
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from memory_governance_demo import MemoryConsent
@@ -133,6 +133,11 @@ def classify_memory_consent(
             HumanMessage(content=payload),
         ])
         content = consent_adapter.validate_python(response, strict=True)
+    except RateLimitError:
+        return _failed_classification(
+            "The consent provider returned HTTP 429 (rate limit or quota exhausted). "
+            "Check provider limits before retrying."
+        )
     except APIError:
         return _failed_classification("The consent classification provider request failed.")
     except (OutputParserException, ValidationError):

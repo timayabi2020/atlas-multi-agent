@@ -4,7 +4,7 @@ from copy import deepcopy
 from unittest.mock import patch
 
 import httpx
-from groq import APIConnectionError
+from groq import APIConnectionError, RateLimitError
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -83,6 +83,20 @@ class ClassifyMemorySensitivityTests(unittest.TestCase):
             model.invoke.side_effect = RuntimeError("Unexpected internal error.")
             with self.assertRaises(RuntimeError):
                 demo.classify_memory_sensitivity(self.candidate)
+
+    def test_rate_limit_is_identified_without_exposing_provider_details(self):
+        error = RateLimitError(
+            "Provider details contain Python",
+            response=httpx.Response(429, request=httpx.Request("POST", "https://example.com")),
+            body={"message": "Python"},
+        )
+        with patch.object(demo, "structured_model") as model, patch("builtins.print") as printing:
+            model.invoke.side_effect = error
+            result = demo.classify_memory_sensitivity(self.candidate)
+        self.assert_failed(result)
+        self.assertIn("HTTP 429", result["error"])
+        self.assertIn("Check provider limits", result["error"])
+        self.assertNotIn("Python", str(printing.call_args_list))
 
 
 class SensitivityExperimentTests(unittest.TestCase):
