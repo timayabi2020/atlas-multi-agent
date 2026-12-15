@@ -27,6 +27,15 @@ from telemetry import (
 
 from telemetry_storage import save_execution
 
+from evaluation_engine import (
+    evaluate_workflow,
+    EvaluationResult
+)
+
+from evaluation_storage import (
+    save_evaluation
+)
+
 
 RequestMode = Literal[
     "intelligence",
@@ -54,6 +63,7 @@ class AtlasResult(TypedDict):
 
     warnings: list[str]
     reason: str
+    evaluation: EvaluationResult | None
 
 @trace_operation("atlas_service")
 def _run_atlas(
@@ -83,7 +93,8 @@ def _run_atlas(
         "memory_count": 0,
         "workflow": None,
         "warnings": [],
-        "reason": ""
+        "reason": "",
+        "evaluation": None
     }
 
     try:
@@ -368,6 +379,38 @@ def run_atlas(
             execution_id=execution_id
         )
 
+    if (
+        request_mode == "intelligence"
+
+        and result["status"] != "memory_processed"
+
+        and result["workflow"] is not None
+    ):
+
+        try:
+
+            result["evaluation"] = evaluate_workflow(
+                workflow=result["workflow"],
+                objective=objective
+            )
+
+        except Exception as exc:
+
+            print(
+                "Evaluation failed: "
+                f"{type(exc).__name__}"
+            )
+
+            result["warnings"].append(
+                "Workflow evaluation could not be completed."
+            )
+
+            if result["status"] == "completed":
+
+                result["status"] = (
+                    "completed_with_warnings"
+                )
+
         duration_ms = round(
             (perf_counter() - start) * 1000,
             3
@@ -409,6 +452,32 @@ def run_atlas(
             execution=execution,
             events=events
         )
+
+        if result["evaluation"] is not None:
+
+            try:
+
+                save_evaluation(
+                    execution_id=execution_id,
+                    evaluation=result["evaluation"]
+                )
+
+            except Exception as exc:
+
+                print(
+                    "Evaluation persistence failed: "
+                    f"{type(exc).__name__}"
+                )
+
+                result["warnings"].append(
+                    "Evaluation could not be persisted."
+                )
+
+                if result["status"] == "completed":
+
+                    result["status"] = (
+                        "completed_with_warnings"
+                    )
 
     except Exception as exc:
 
