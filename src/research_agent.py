@@ -325,10 +325,14 @@ def run_research(query: str, max_searches: int = 3, max_iterations: int = 5) -> 
 
 
 # if __name__ == "__main__":
+
 #     result = run_research(
-#         "Find three recent developments in "
-#         "AI agents and their business implications."
+#         query="Find recent AI applications in commercial banking.",
+#         max_searches=2,
+#         max_iterations=3
 #     )
 
 #     print(json.dumps(result, indent=2))
+
+#     assert result["search_count"] <= 2
 
