@@ -95,8 +95,18 @@ IMPORTANT:
 
 
 
-def run_research(query: str, max_searches: int = 3) -> ResearchResult:
+def run_research(query: str, max_searches: int = 3, max_iterations: int = 5) -> ResearchResult:
     """Return a research report with deduplicated evidence and its outcome."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Query must be a non-empty string.")
+
+    for name, value in (
+        ("max_searches", max_searches),
+        ("max_iterations", max_iterations),
+    ):
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"{name} must be a positive integer.")
+    
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=query),
@@ -106,25 +116,44 @@ def run_research(query: str, max_searches: int = 3) -> ResearchResult:
     search_failed = False
     collected_evidence: list[Evidence] = []
 
-    while search_count < max_searches:
+
+    search_count = 0
+    iteration_count = 0
+    search_failed = False
+
+    collected_evidence: list[Evidence] = []
+    executed_queries: set[str] = set()
+
+    while (
+        search_count < max_searches
+        and iteration_count < max_iterations
+    ):
+        iteration_count += 1
+
+        print(
+            f"\nResearch iteration "
+            f"{iteration_count}/{max_iterations}"
+        )
+
         try:
             response = research_model.invoke(messages)
 
         except Exception as exc:
-            print(f"\nResearch model error: {exc}")
+            print(
+                f"Research model error: "
+                f"{type(exc).__name__}"
+            )
             search_failed = True
             break
 
         messages.append(response)
-
-        print("\n--- RESEARCH ITERATION ---")
-        print("Tool calls:", response.tool_calls)
 
         if not response.tool_calls:
             print("Research model finished.")
             break
 
         for call in response.tool_calls:
+
             name = call["name"]
             args = call["args"]
 
@@ -139,47 +168,79 @@ def run_research(query: str, max_searches: int = 3) -> ResearchResult:
                     "error": "Search budget exhausted"
                 })
 
-            elif not isinstance(args.get("query"), str):
+            elif (
+                not isinstance(args.get("query"), str)
+                or not args["query"].strip()
+            ):
                 result = json.dumps({
                     "error": "Invalid search query"
                 })
                 search_failed = True
 
             else:
-                print(f"\nSearching: {args['query']}")
+                search_query = args["query"].strip()
 
-                try:
-                    result = web_search.invoke({
-                        "query": args["query"]
+                normalized_query = " ".join(
+                    search_query.casefold().split()
+                )
+
+                if normalized_query in executed_queries:
+                    result = json.dumps({
+                        "error": "Duplicate search query"
                     })
 
+                else:
+                    executed_queries.add(normalized_query)
+
+                    # Count the attempt before execution.
                     search_count += 1
 
-                    parsed = json.loads(result)
+                    print(
+                        f"Search {search_count}/"
+                        f"{max_searches}: {search_query}"
+                    )
 
-                    if isinstance(parsed, list):
-                        collected_evidence.extend(parsed)
+                    try:
+                        result = web_search.invoke({
+                            "query": search_query
+                        })
 
-                    elif isinstance(parsed, dict):
-                        if parsed.get("error"):
+                        parsed = json.loads(result)
+
+                        if isinstance(parsed, list):
+                            collected_evidence.extend(parsed)
+
+                        else:
                             search_failed = True
 
-                except Exception as exc:
-                    result = json.dumps({
-                        "error": str(exc)
-                    })
-                    search_failed = True
+                    except Exception as exc:
+                        result = json.dumps({
+                            "error": type(exc).__name__
+                        })
+                        search_failed = True
 
             messages.append(
                 ToolMessage(
                     content=str(result),
-                    tool_call_id=call["id"],
+                    tool_call_id=call["id"]
                 )
             )
 
         if search_count >= max_searches:
-            print("\nSearch budget reached.")
+            print("Search budget reached.")
             break
+
+    if (
+        iteration_count >= max_iterations
+        and search_count < max_searches
+        and response.tool_calls
+    ):
+        print("Research iteration budget reached.")
+        search_failed = True
+
+    print(f"Total research iterations: {iteration_count}")
+    print(f"Total search attempts: {search_count}")
+
 
     # Remove duplicate sources.
     unique_evidence = {
