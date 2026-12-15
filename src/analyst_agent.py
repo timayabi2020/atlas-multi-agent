@@ -9,6 +9,10 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import TypeAdapter, ValidationError
 from research_agent import ResearchResult, model, run_research
+import os
+
+from langchain_groq import ChatGroq
+from token_utils import build_budgeted_messages
 
 class AnalysisContent(TypedDict):
     key_insights: List[str]
@@ -55,11 +59,25 @@ or error fields; the application manages execution status and errors separately.
 """
 
 
-analysis_content_adapter = TypeAdapter(AnalysisContent)
-analysis_model = model.with_structured_output(
+MAX_OUTPUT_TOKENS = 2000
+
+analysis_llm = ChatGroq(
+    model=os.getenv(
+        "GROQ_MODEL",
+        "openai/gpt-oss-120b"
+    ),
+    temperature=0,
+    max_tokens=MAX_OUTPUT_TOKENS
+)
+
+analysis_content_adapter = TypeAdapter(
+    AnalysisContent
+)
+
+analysis_model = analysis_llm.with_structured_output(
     analysis_content_adapter.json_schema(),
     method="json_schema",
-    strict=True,
+    strict=True
 )
 
 
@@ -75,33 +93,87 @@ def _failed_analysis(error: str) -> AnalysisResult:
         "error": error,
     }
 
+def build_analysis_context(
+    query: str,
+    research_result: ResearchResult
+) -> dict:
 
-def run_analysis(query: str, research_result: ResearchResult) -> AnalysisResult:
-    """Return validated analysis or an explicit failure without invented insights."""
-    if research_result["status"] not in ("completed", "completed_with_search_errors"):
+    return {
+        "query": query,
+        "research_summary": research_result["summary"],
+        "evidence": research_result["evidence"]
+    }
+
+
+def run_analysis(
+    query: str,
+    research_result: ResearchResult
+) -> AnalysisResult:
+
+    if research_result["status"] not in (
+        "completed",
+        "completed_with_search_errors"
+    ):
         return _failed_analysis(
-            f"Research status does not support analysis: {research_result['status']}"
+            "Research status does not support analysis: "
+            f"{research_result['status']}"
         )
-    if not research_result["evidence"]:
-        return _failed_analysis("No research evidence was supplied.")
 
-    messages = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(
-            content=(
-                f"Original research question: {query}\n\n"
-                "Analyze this research result:\n"
-                f"{json.dumps(research_result, indent=2)}"
-            )
-        ),
-    ]
+    if not research_result["evidence"]:
+        return _failed_analysis(
+            "No research evidence was supplied."
+        )
+
+    context = build_analysis_context(
+        query,
+        research_result
+    )
+
     try:
-        response = analysis_model.invoke(messages)
-        content = analysis_content_adapter.validate_python(response, strict=True)
-    except (APIError, OutputParserException, ValidationError) as exc:
+
+        messages, estimated_tokens = (
+            build_budgeted_messages(
+                system_prompt=SYSTEM_PROMPT,
+                context=context,
+                schema=(
+                    analysis_content_adapter.json_schema()
+                ),
+                max_output_tokens=MAX_OUTPUT_TOKENS
+            )
+        )
+
+        print(
+            f"Analyst estimated request tokens: "
+            f"{estimated_tokens}"
+        )
+
+    except ValueError as exc:
         return _failed_analysis(str(exc))
 
-    return {**content, "status": "completed"}
+    try:
+
+        response = analysis_model.invoke(messages)
+
+        content = (
+            analysis_content_adapter.validate_python(
+                response,
+                strict=True
+            )
+        )
+
+    except (
+        APIError,
+        OutputParserException,
+        ValidationError
+    ) as exc:
+
+        return _failed_analysis(str(exc))
+
+    return {
+        **content,
+        "status": "completed"
+    }
+
 
 
 # if __name__ == "__main__":
