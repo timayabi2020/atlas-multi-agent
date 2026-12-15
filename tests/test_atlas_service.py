@@ -197,6 +197,10 @@ def run_tests():
                 "memories": []
             }
 
+            deletion_mock.reset_mock()
+            extraction_mock.reset_mock()
+            governance_mock.reset_mock()
+
             result = run_atlas(
                 query="Develop an AI strategy.",
                 user_id="tim",
@@ -209,6 +213,11 @@ def run_tests():
             ), result
 
             assert result["memory_count"] == 1
+            assert result["memory"] is None
+
+            deletion_mock.assert_not_called()
+            extraction_mock.assert_not_called()
+            governance_mock.assert_not_called()
 
             assert (
                 result["workflow"]["critic"]["status"]
@@ -219,7 +228,7 @@ def run_tests():
                 "Experiment 3: Complete workflow PASSED"
             )
 
-            # Experiment 4: Memory injection into agents
+            # Experiment 4: Memory injection into analysis and strategy
 
             context = result["workflow"][
                 "memory_context"
@@ -229,8 +238,11 @@ def run_tests():
 
             assert decoded[0]["value"] == "Python"
 
+            research_mock.assert_called_once_with(
+                "Develop an AI strategy."
+            )
+
             for agent_mock in (
-                research_mock,
                 analysis_mock,
                 strategy_mock
             ):
@@ -289,14 +301,24 @@ def run_tests():
 
             # Experiment 6: Fresh execution in same session
 
-            result = run_atlas(
-                query="Research AI governance.",
-                user_id="tim",
-                thread_id="tim:session-001",
-                objective="research"
-            )
+            with patch.object(
+                MemoryManager,
+                "build_memory_context"
+            ) as build_memory_context:
+
+                result = run_atlas(
+                    query="Research AI governance.",
+                    user_id="tim",
+                    thread_id="tim:session-001",
+                    objective="research"
+                )
+
+                build_memory_context.assert_not_called()
 
             assert result["status"] == "completed"
+            assert result["memory"] is None
+            assert result["memory_count"] == 0
+            assert result["workflow"]["memory_context"] == "[]"
 
             assert (
                 result["execution_id"]
@@ -397,24 +419,31 @@ def run_tests():
                 "Experiment 9: Governance enforcement PASSED"
             )
 
-            # Experiment 10: Memory failure degradation
+            # Experiment 10: Memory retrieval failure degradation
 
-            extraction_mock.return_value = {
-                "status": "failed",
-                "memories": []
-            }
+            extraction_mock.reset_mock()
 
-            result = run_atlas(
-                query="Develop an AI strategy.",
-                user_id="tim"
-            )
+            with patch.object(
+                MemoryManager,
+                "build_memory_context",
+                side_effect=RuntimeError("Simulated storage failure.")
+            ):
+
+                result = run_atlas(
+                    query="Develop an AI strategy.",
+                    user_id="tim"
+                )
 
             assert result["status"] == (
                 "completed_with_warnings"
             )
 
             assert result["memory_count"] == 0
-            assert result["warnings"]
+            assert (
+                "Memory retrieval failed. Continuing without stored memory."
+                in result["warnings"]
+            )
+            extraction_mock.assert_not_called()
 
             assert (
                 result["workflow"]["memory_context"]
@@ -425,7 +454,7 @@ def run_tests():
                 "Experiment 10: Graceful degradation PASSED"
             )
 
-            # Experiment 11: Deletion routing
+            # Experiment 11: Explicit memory-mode deletion routing
 
             research_mock.reset_mock()
             extraction_mock.reset_mock()
@@ -439,7 +468,7 @@ def run_tests():
             result = run_atlas(
                 query="Forget that.",
                 user_id="tim",
-                request_mode="intelligence"
+                request_mode="memory"
             )
 
             assert result["status"] == (

@@ -121,13 +121,14 @@ strategy_llm = ChatGroq(
         "openai/gpt-oss-120b"
     ),
     temperature=0,
-    max_tokens=2500
+    max_tokens=MAX_OUTPUT_TOKENS
 )
 
 strategy_content_adapter = TypeAdapter(StrategyContent)
 strategy_model = strategy_llm.with_structured_output(
     strategy_content_adapter.json_schema(),
     method="json_schema",
+    strict=True,
 )
 
 def build_strategy_context(

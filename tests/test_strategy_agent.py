@@ -66,7 +66,9 @@ class RunStrategyTests(unittest.TestCase):
         with patch("strategy_agent.strategy_model") as model:
             model.invoke.return_value = self.content
             result = run_strategy("Test question", self.research, self.analysis)
-        self.assertEqual(result, {**self.content, "status": "completed"})
+        self.assertEqual(result, {
+            **self.content, "status": "completed", "supplied_source_urls": self.research["sources"],
+        })
         self.assertNotIn("error", result)
         model.invoke.assert_called_once()
         messages = model.invoke.call_args.args[0]
@@ -77,10 +79,34 @@ class RunStrategyTests(unittest.TestCase):
             json.loads(messages[1].content),
             {
                 "query": "Test question",
+                "user_memory": [],
                 "evidence": self.research["evidence"],
                 "analysis": {key: value for key, value in self.analysis.items() if key != "status"},
             },
         )
+
+    def test_provider_request_enforces_the_complete_strategy_schema(self):
+        with patch("strategy_agent.strategy_llm.client") as client, patch("builtins.print"):
+            client.create.return_value = {
+                "choices": [{
+                    "message": {"role": "assistant", "content": json.dumps(self.content)},
+                    "finish_reason": "stop",
+                }],
+                "model": "test-model",
+                "usage": {"prompt_tokens": 100, "completion_tokens": 100, "total_tokens": 200},
+            }
+            result = run_strategy("Test question", self.research, self.analysis)
+
+        self.assertEqual(result["status"], "completed")
+        client.create.assert_called_once()
+        request = client.create.call_args.kwargs
+        response_format = request["response_format"]
+        self.assertEqual(response_format["type"], "json_schema")
+        self.assertTrue(response_format["json_schema"].get("strict"))
+        schema = response_format["json_schema"]["schema"]
+        self.assertEqual(set(schema["required"]), set(self.content))
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(request["max_tokens"], MAX_OUTPUT_TOKENS)
 
     def test_reduces_oversized_evidence_without_mutating_upstream_results(self):
         self.research["evidence"][0]["snippet"] = "Unverified research evidence. " * 10000
@@ -128,6 +154,10 @@ class RunStrategyTests(unittest.TestCase):
                 {key: value for key, value in self.recommendation.items() if key != "title"}
             ]}),
             ("executive_summary", {}),
+            *(
+                (field, {key: value for key, value in self.content.items() if key != field})
+                for field in ("implementation_considerations", "assumptions", "limitations")
+            ),
         ):
             with self.subTest(response=response):
                 with patch("strategy_agent.strategy_model") as model:
@@ -171,7 +201,9 @@ class RunStrategyTests(unittest.TestCase):
             model.invoke.return_value = self.content
             result = run_strategy("Test question", self.research, self.analysis)
         model.invoke.assert_called_once()
-        self.assertEqual(result, {**self.content, "status": "completed"})
+        self.assertEqual(result, {
+            **self.content, "status": "completed", "supplied_source_urls": self.research["sources"],
+        })
 
     def test_failed_upstream_results_skip_model_and_match_result_schema(self):
         for failed_stage in ("research", "analysis"):

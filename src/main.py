@@ -78,10 +78,7 @@ def research_agent(state: AgentState):
 
     return {
         "research": run_research(
-            state["query"],
-            memory_context=state.get(
-                "memory_context", "[]"
-            )
+            state["query"]
         )
     }
 

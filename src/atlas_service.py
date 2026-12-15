@@ -166,65 +166,26 @@ def _run_atlas(
 
                 return result
 
-            # 3. Process memory for intelligence requests
+            # 3. Retrieve memory for non-research intelligence requests
 
-            if memory_enabled:
+            if memory_enabled and objective != "research":
 
-                memory_result = manager.process_message(
-                    user_id=user_id,
-                    user_message=query,
-                    thread_id=thread_id,
-                    message_id=message_id,
-                    memory_enabled=True
-                )
+                try:
 
-                result["memory"] = memory_result
+                    memory_context = manager.build_memory_context(
+                        user_id=user_id,
+                        max_memories=10,
+                        max_tokens=500
+                    )
 
-                # Stop if the user requested deletion.
-
-                if (
-                    memory_result["status"]
-                    == "deletion_processed"
-                ):
-
-                    result["status"] = "memory_processed"
-                    result["reason"] = memory_result["reason"]
-
-                    return result
-
-                # Fail closed when memory processing fails.
-                # Do not inject potentially stale memories.
-
-                if memory_result["status"] in (
-                    "failed",
-                    "completed_with_errors"
-                ):
+                except Exception:
 
                     result["warnings"].append(
-                        "Memory processing encountered errors. "
+                        "Memory retrieval failed. "
                         "Continuing without stored memory."
                     )
 
-                else:
-
-                    try:
-
-                        memory_context = (
-                            manager.build_memory_context(
-                                user_id=user_id,
-                                max_memories=10,
-                                max_tokens=500
-                            )
-                        )
-
-                    except Exception:
-
-                        result["warnings"].append(
-                            "Memory retrieval failed. "
-                            "Continuing without stored memory."
-                        )
-
-                        memory_context = "[]"
+                    memory_context = "[]"
 
             result["memory_count"] = len(
                 json.loads(memory_context)
