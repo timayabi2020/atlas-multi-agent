@@ -38,8 +38,8 @@ Requirements:
 - Search snippets are unverified evidence, not independently established facts.
 - Identify business implications, opportunities, and risks supported by the
   supplied evidence. Clearly qualify inferences and uncertainty.
-- Highlight unsupported claims in the research summary and missing, weak,
-  conflicting, or outdated evidence in evidence_gaps.
+- Highlight missing, weak, conflicting or outdated
+  evidence in evidence_gaps.
 - Do not treat the research summary itself as proof of a claim.
 - Reference only supplied source URLs when attributing claims.
 - Use empty lists when the evidence does not support a category.
@@ -59,7 +59,7 @@ or error fields; the application manages execution status and errors separately.
 """
 
 
-MAX_OUTPUT_TOKENS = 2000
+MAX_OUTPUT_TOKENS = 3000
 
 analysis_llm = ChatGroq(
     model=os.getenv(
@@ -100,8 +100,14 @@ def build_analysis_context(
 
     return {
         "query": query,
-        "research_summary": research_result["summary"],
-        "evidence": research_result["evidence"]
+        "evidence": [
+            {
+                "title": item["title"],
+                "url": item["url"],
+                "snippet": item["snippet"]
+            }
+            for item in research_result["evidence"]
+        ]
     }
 
 

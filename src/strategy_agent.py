@@ -1,18 +1,18 @@
 # The strategy agent is responsible for strategic recommendations, implementation priorities, success metrics, resource considerations and risk mitigation.
 
-import json
 import os
 
 from typing import TypedDict, Literal, NotRequired
 from groq import APIError
 from langchain_core.exceptions import OutputParserException
-from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import TypeAdapter, ValidationError
 from research_agent import ResearchResult
 from analyst_agent import AnalysisResult
 from langchain_groq import ChatGroq
-from token_utils import count_tokens
-from copy import deepcopy
+from token_utils import (
+    build_budgeted_messages,
+    MAX_REQUEST_TOKENS
+)
 
 
 class Recommendation(TypedDict):
@@ -37,9 +37,6 @@ class StrategyResult(StrategyContent):
     error: NotRequired[str]
 
 MAX_OUTPUT_TOKENS = 2500
-TPM_LIMIT = 8000
-TOKEN_SAFETY_MARGIN = 500
-MAX_REQUEST_TOKENS = TPM_LIMIT - TOKEN_SAFETY_MARGIN
 
 SYSTEM_PROMPT = """
 You are Atlas's Strategy Agent.
@@ -135,92 +132,6 @@ def build_strategy_context(query: str, research_result: ResearchResult, analysis
         }
     }
 
-def estimate_request_tokens(messages: list) -> int:
-
-    prompt_tokens = sum(
-        count_tokens(message.content)
-        for message in messages
-    )
-
-    schema_tokens = count_tokens(
-        json.dumps(
-            strategy_content_adapter.json_schema()
-        )
-    )
-
-    return (
-        prompt_tokens
-        + schema_tokens
-        + MAX_OUTPUT_TOKENS
-    )
-
-
-def build_budgeted_messages(
-    query: str,
-    research_result: ResearchResult,
-    analysis_result: AnalysisResult
-) -> tuple[list, int]:
-
-    context = deepcopy(
-        build_strategy_context(
-            query,
-            research_result,
-            analysis_result
-        )
-    )
-
-    snippet_limits = [None, 1500, 1000, 500, 250]
-
-    for snippet_limit in snippet_limits:
-
-        if snippet_limit is not None:
-
-            for evidence in context["evidence"]:
-
-                snippet = evidence["snippet"]
-
-                if len(snippet) > snippet_limit:
-                    evidence["snippet"] = (
-                        snippet[:snippet_limit]
-                        + " [truncated]"
-                    )
-
-        messages = [
-            SystemMessage(content=SYSTEM_PROMPT),
-            HumanMessage(
-                content=json.dumps(
-                    context,
-                    ensure_ascii=False,
-                    separators=(",", ":")
-                )
-            )
-        ]
-
-        estimated_tokens = estimate_request_tokens(
-            messages
-        )
-
-        print(
-            f"Estimated request tokens: "
-            f"{estimated_tokens}/{MAX_REQUEST_TOKENS}"
-        )
-
-        if estimated_tokens <= MAX_REQUEST_TOKENS:
-
-            if snippet_limit is not None:
-                print(
-                    "Context reduced. "
-                    f"Snippet limit: {snippet_limit}"
-                )
-
-            return messages, estimated_tokens
-
-    raise ValueError(
-        "Strategy request exceeds the token budget "
-        "even after context reduction."
-    )
-
-
 def _failed_strategy(error: str) -> StrategyResult:
     print(f"Strategy failed: {error}")
     return {
@@ -250,12 +161,15 @@ def run_strategy(query: str, research_result: ResearchResult, analysis_result: A
  
     try:
 
-        messages, estimated_tokens = (
-            build_budgeted_messages(
+        messages, estimated_tokens = build_budgeted_messages(
+            system_prompt=SYSTEM_PROMPT,
+            context=build_strategy_context(
                 query,
                 research_result,
                 analysis_result
-            )
+            ),
+            schema=strategy_content_adapter.json_schema(),
+            max_output_tokens=MAX_OUTPUT_TOKENS
         )
 
     except ValueError as exc:

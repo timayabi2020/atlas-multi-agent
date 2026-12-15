@@ -1,5 +1,6 @@
 import json
 import unittest
+from copy import deepcopy
 from unittest.mock import patch
 
 import httpx
@@ -11,12 +12,15 @@ from pydantic import TypeAdapter
 from analyst_agent import AnalysisResult
 from research_agent import ResearchResult
 from strategy_agent import (
+    MAX_OUTPUT_TOKENS,
+    MAX_REQUEST_TOKENS,
     SYSTEM_PROMPT,
     Recommendation,
     StrategyContent,
     StrategyResult,
     run_strategy,
 )
+from token_utils import estimate_request_tokens
 
 
 class RunStrategyTests(unittest.TestCase):
@@ -70,11 +74,39 @@ class RunStrategyTests(unittest.TestCase):
         self.assertEqual(messages[0].content, SYSTEM_PROMPT)
         self.assertIsInstance(messages[1], HumanMessage)
         self.assertEqual(
-            messages[1].content,
-            "Original research question: Test question\n\n"
-            f"Research result:\n{json.dumps(self.research, indent=2)}\n\n"
-            f"Analysis result:\n{json.dumps(self.analysis, indent=2)}",
+            json.loads(messages[1].content),
+            {
+                "query": "Test question",
+                "evidence": self.research["evidence"],
+                "analysis": {key: value for key, value in self.analysis.items() if key != "status"},
+            },
         )
+
+    def test_reduces_oversized_evidence_without_mutating_upstream_results(self):
+        self.research["evidence"][0]["snippet"] = "Unverified research evidence. " * 10000
+        original_research = deepcopy(self.research)
+        original_analysis = deepcopy(self.analysis)
+        with patch("strategy_agent.strategy_model") as model, patch("builtins.print"):
+            model.invoke.return_value = self.content
+            result = run_strategy("Test question", self.research, self.analysis)
+        self.assertEqual(result["status"], "completed")
+        model.invoke.assert_called_once()
+        messages = model.invoke.call_args.args[0]
+        context = json.loads(messages[1].content)
+        self.assertTrue(context["evidence"][0]["snippet"].endswith(" [truncated]"))
+        self.assertLessEqual(
+            estimate_request_tokens(messages, TypeAdapter(StrategyContent).json_schema(), MAX_OUTPUT_TOKENS),
+            MAX_REQUEST_TOKENS,
+        )
+        self.assertEqual(self.research, original_research)
+        self.assertEqual(self.analysis, original_analysis)
+
+    def test_unreducible_request_fails_before_invoking_model(self):
+        with patch("strategy_agent.strategy_model") as model, patch("builtins.print"):
+            result = run_strategy("Question " * 10000, self.research, self.analysis)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("exceeds token budget", result["error"])
+        model.invoke.assert_not_called()
 
     def test_rejects_invalid_model_content(self):
         for field, response in (
@@ -129,7 +161,7 @@ class RunStrategyTests(unittest.TestCase):
                     result = run_strategy("Test question", self.research, self.analysis)
                 self.assertEqual(result["status"], "failed")
                 self.assertEqual(result["error"], str(error))
-                print_message.assert_called_once_with(f"Strategy failed: {error}")
+                print_message.assert_any_call(f"Strategy failed: {error}")
                 for category, value in self.content.items():
                     self.assertEqual(result[category], "" if isinstance(value, str) else [])
 

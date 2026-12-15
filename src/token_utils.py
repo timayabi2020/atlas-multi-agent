@@ -41,6 +41,7 @@ def estimate_request_tokens(
     )
 
 
+
 def build_budgeted_messages(
     system_prompt: str,
     context: dict,
@@ -51,27 +52,38 @@ def build_budgeted_messages(
 
     original_context = deepcopy(context)
 
-    snippet_limits = [
-        None, 1500, 1000, 500, 250
+    reduction_profiles = [
+        (None, None),
+        (None, 1000),
+        (None, 500),
+        (None, 250),
+        (10, 250),
+        (7, 250),
+        (5, 250),
+        (3, 250),
+        (1, 250)
     ]
 
-    for snippet_limit in snippet_limits:
+    for max_sources, snippet_limit in reduction_profiles:
 
         working_context = deepcopy(original_context)
 
+        evidence = working_context.get("evidence", [])
+
+        if max_sources is not None:
+            evidence = evidence[:max_sources]
+
         if snippet_limit is not None:
 
-            for evidence in working_context.get(
-                "evidence", []
-            ):
+            for item in evidence:
 
-                snippet = evidence["snippet"]
-
-                if len(snippet) > snippet_limit:
-                    evidence["snippet"] = (
-                        snippet[:snippet_limit]
+                if len(item["snippet"]) > snippet_limit:
+                    item["snippet"] = (
+                        item["snippet"][:snippet_limit]
                         + " [truncated]"
                     )
+
+        working_context["evidence"] = evidence
 
         messages = [
             SystemMessage(content=system_prompt),
@@ -91,17 +103,16 @@ def build_budgeted_messages(
         )
 
         print(
-            f"Estimated request tokens: "
+            f"Sources: {len(evidence)} | "
+            f"Snippet limit: {snippet_limit} | "
+            f"Estimated tokens: "
             f"{estimated_tokens}/{max_request_tokens}"
         )
 
         if estimated_tokens <= max_request_tokens:
 
-            if snippet_limit is not None:
-                print(
-                    f"Context reduced. "
-                    f"Snippet limit: {snippet_limit}"
-                )
+            if max_sources is not None or snippet_limit is not None:
+                print("Context reduction applied.")
 
             return messages, estimated_tokens
 
