@@ -1,5 +1,6 @@
 
 from typing import TypedDict, Literal
+from telemetry import trace_operation
 
 
 CriticStatus = Literal[
@@ -29,6 +30,7 @@ class CriticResult(TypedDict):
     issues: list[CriticIssue]
 
 
+@trace_operation("critic")
 def run_critic(
     research_result: dict,
     strategy_result: dict,

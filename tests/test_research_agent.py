@@ -4,10 +4,47 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 
+from main import app
 from research_agent import run_research
+from supervisor_agent import deterministic_fallback
 
 
 class RunResearchTests(unittest.TestCase):
+    def test_workflow_forwards_memory_without_reusing_it_for_the_next_request(self):
+        memory = [{"category": "preferences", "key": "programming_language", "value": "Python"}]
+        memory_context = json.dumps(memory)
+        evidence = {"url": "https://example.com", "title": "Title", "snippet": "Text"}
+        search_response = AIMessage(
+            content="",
+            tool_calls=[{"name": "web_search", "args": {"query": "test"}, "id": "search-1"}],
+        )
+        with (
+            patch("main.run_supervisor", side_effect=deterministic_fallback),
+            patch("research_agent.research_model") as research_model,
+            patch("research_agent.web_search") as web_search,
+            patch("research_agent.model") as model,
+            patch("builtins.print"),
+        ):
+            research_model.invoke.side_effect = [
+                search_response, AIMessage(content="Search complete."),
+                search_response, AIMessage(content="Search complete."),
+            ]
+            web_search.invoke.return_value = json.dumps([evidence])
+            model.invoke.return_value = AIMessage(content="Report")
+            first = app.invoke({
+                "query": "Test question", "objective": "research", "memory_context": memory_context,
+            })
+            second = app.invoke({"query": "Another question", "objective": "research"})
+
+        self.assertEqual(first["research"]["status"], "completed")
+        self.assertEqual(second["research"]["status"], "completed")
+        first_messages = research_model.invoke.call_args_list[0].args[0]
+        second_messages = research_model.invoke.call_args_list[2].args[0]
+        self.assertEqual(json.loads(first_messages[1].content)["user_memory"], memory)
+        self.assertEqual(json.loads(second_messages[1].content)["user_memory"], [])
+        self.assertIn(memory_context, model.invoke.call_args_list[0].args[0][1].content)
+        self.assertNotIn(memory_context, model.invoke.call_args_list[1].args[0][1].content)
+
     def run_with_search(self, search_result, report=None, report_error=None):
         response = AIMessage(
             content="",

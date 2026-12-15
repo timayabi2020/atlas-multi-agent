@@ -30,6 +30,7 @@ from memory_canonicalization_demo import (
 )
 
 from token_utils import count_tokens
+from telemetry import trace_operation
 
 
 class RetrievedMemory(TypedDict):
@@ -102,6 +103,7 @@ class MemoryManager:
 
             raise ValueError("Invalid message identity.")
 
+    @trace_operation("memory_processing")
     def process_message(
         self,
         user_id: str,
@@ -274,6 +276,7 @@ class MemoryManager:
 
             return result
 
+    @trace_operation("memory_retrieval")
     def retrieve_memories(
         self,
         user_id: str,
@@ -409,6 +412,7 @@ class MemoryManager:
 
         return memories
 
+    @trace_operation("memory_context")
     def build_memory_context(
         self,
         user_id: str,

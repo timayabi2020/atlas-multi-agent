@@ -8,6 +8,7 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import TypeAdapter, ValidationError
 from research_agent import model
+from telemetry import trace_operation
 
 
 WorkflowObjective = Literal[
@@ -236,6 +237,7 @@ def validate_decision(
 
 
 
+@trace_operation("supervisor")
 def run_supervisor(context: WorkflowContext) -> SupervisorDecision:
     """Obtain a model proposal and return a validated or explicit fallback decision."""
     if os.getenv(

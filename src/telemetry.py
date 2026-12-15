@@ -1,0 +1,218 @@
+
+import uuid
+
+from time import perf_counter
+from functools import wraps
+from contextvars import ContextVar
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import TypedDict, Literal
+
+
+TelemetryStatus = Literal[
+    "completed",
+    "completed_with_warnings",
+    "failed",
+    "skipped"
+]
+
+
+class TelemetryEvent(TypedDict):
+
+    execution_id: str
+    span_id: str
+    parent_span_id: str | None
+
+    component: str
+    started_at: str
+    duration_ms: float
+
+    status: TelemetryStatus
+    error_type: str | None
+
+
+class TelemetryCollector:
+
+    def __init__(self, execution_id: str):
+
+        self.execution_id = execution_id
+        self.events: list[TelemetryEvent] = []
+
+    def record(self, event: TelemetryEvent):
+
+        self.events.append(event)
+
+    def get_events(self) -> list[TelemetryEvent]:
+
+        return [
+            event.copy()
+            for event in self.events
+        ]
+
+
+active_collector: ContextVar[
+    TelemetryCollector | None
+] = ContextVar(
+    "active_collector",
+    default=None
+)
+
+
+active_span: ContextVar[
+    str | None
+] = ContextVar(
+    "active_span",
+    default=None
+)
+
+
+@contextmanager
+def telemetry_session(execution_id: str):
+
+    collector = TelemetryCollector(execution_id)
+
+    collector_token = active_collector.set(
+        collector
+    )
+
+    span_token = active_span.set(None)
+
+    try:
+
+        yield collector
+
+    finally:
+
+        active_span.reset(span_token)
+
+        active_collector.reset(
+            collector_token
+        )
+
+
+def resolve_status(result) -> TelemetryStatus:
+    """Map agent and governed-persistence results to span outcomes."""
+
+    if not isinstance(result, dict):
+
+        return "completed"
+
+    if result.get("operation") == "FAILED":
+
+        return "failed"
+
+    status = result.get("status")
+
+    if status in (
+        "failed",
+        "insufficient_evidence"
+    ):
+
+        return "failed"
+
+    if status in (
+        "completed_with_errors",
+        "completed_with_warnings",
+        "completed_with_search_errors",
+        "passed_with_warnings"
+    ):
+
+        return "completed_with_warnings"
+
+    if status in (
+        "disabled",
+        "skipped"
+    ):
+
+        return "skipped"
+
+    return "completed"
+
+
+def trace_operation(component: str):
+
+    def decorator(function):
+
+        @wraps(function)
+        def wrapper(*args, **kwargs):
+
+            collector = active_collector.get()
+
+            # Preserve normal execution when
+            # telemetry has not been initialized.
+
+            if collector is None:
+
+                return function(*args, **kwargs)
+
+            span_id = uuid.uuid4().hex
+
+            parent_span_id = active_span.get()
+
+            span_token = active_span.set(
+                span_id
+            )
+
+            started_at = datetime.now(
+                timezone.utc
+            ).isoformat()
+
+            start = perf_counter()
+
+            status: TelemetryStatus = "completed"
+
+            error_type = None
+
+            try:
+
+                result = function(
+                    *args,
+                    **kwargs
+                )
+
+                status = resolve_status(result)
+
+                return result
+
+            except Exception as exc:
+
+                status = "failed"
+
+                error_type = type(exc).__name__
+
+                raise
+
+            finally:
+
+                duration_ms = (
+                    perf_counter() - start
+                ) * 1000
+
+                event: TelemetryEvent = {
+                    "execution_id":
+                        collector.execution_id,
+
+                    "span_id": span_id,
+
+                    "parent_span_id":
+                        parent_span_id,
+
+                    "component": component,
+
+                    "started_at": started_at,
+
+                    "duration_ms":
+                        round(duration_ms, 3),
+
+                    "status": status,
+
+                    "error_type": error_type
+                }
+
+                collector.record(event)
+
+                active_span.reset(span_token)
+
+        return wrapper
+
+    return decorator

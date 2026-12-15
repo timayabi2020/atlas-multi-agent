@@ -18,12 +18,11 @@ from langchain_groq import ChatGroq
 from datetime import datetime, timezone
 from groq import BadRequestError
 from pydantic import BaseModel, Field
+from telemetry import trace_operation
 
 CURRENT_DATE = datetime.now(timezone.utc).date().isoformat()
 
 load_dotenv()
-
-memory_context: str = "[]"
 
 class Evidence(TypedDict):
     url: str
@@ -104,9 +103,14 @@ USER MEMORY CONTEXT:
 
 
 
-
-def run_research(query: str, max_searches: int = 3, max_iterations: int = 5) -> ResearchResult:
-    """Return a research report with deduplicated evidence and its outcome."""
+@trace_operation("research")
+def run_research(
+    query: str,
+    max_searches: int = 3,
+    max_iterations: int = 5,
+    memory_context: str = "[]",
+) -> ResearchResult:
+    """Return evidence-backed research using only this call's memory context."""
     if not isinstance(query, str) or not query.strip():
         raise ValueError("Query must be a non-empty string.")
 

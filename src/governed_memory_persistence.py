@@ -18,6 +18,7 @@ from memory_expiration_demo import is_memory_retrievable
 from intelligent_memory_governance import (
     govern_memory_candidate
 )
+from telemetry import trace_operation
 
 
 MemoryOperation = Literal[
@@ -40,6 +41,7 @@ class GovernedPersistenceResult(TypedDict):
     version: int | None
 
 
+@trace_operation("memory_persistence")
 def persist_governed_memory(
     user_id: str,
     incoming_memory: dict,

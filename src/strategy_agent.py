@@ -14,7 +14,7 @@ from token_utils import (
     build_budgeted_messages,
     MAX_REQUEST_TOKENS
 )
-
+from telemetry import trace_operation
 
 class Recommendation(TypedDict):
     title: str
@@ -181,6 +181,7 @@ def _failed_strategy(error: str) -> StrategyResult:
     }
 
 
+@trace_operation("strategy")
 def run_strategy(query: str, research_result: ResearchResult, analysis_result: AnalysisResult, memory_context: str = "[]") -> StrategyResult:
     """Return validated strategy content or an explicit failure."""
     if research_result["status"] not in ("completed", "completed_with_search_errors"):

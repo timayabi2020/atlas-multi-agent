@@ -13,6 +13,7 @@ import os
 
 from langchain_groq import ChatGroq
 from token_utils import build_budgeted_messages
+from telemetry import trace_operation
 
 class AnalysisContent(TypedDict):
     key_insights: List[str]
@@ -123,6 +124,7 @@ def build_analysis_context(
     }
 
 
+@trace_operation("analysis")
 def run_analysis(
     query: str,
     research_result: ResearchResult,
