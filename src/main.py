@@ -3,25 +3,57 @@ from langgraph.graph import StateGraph, START, END
 from research_agent import run_research, ResearchResult
 from analyst_agent import run_analysis, AnalysisResult
 from strategy_agent import run_strategy, StrategyResult
-from supervisor_agent import run_supervisor, WorkflowContext
+from supervisor_agent import (
+    run_supervisor,
+    WorkflowContext,
+    WorkflowObjective
+)
 
 class AgentState(TypedDict):
     query: str
+    objective: WorkflowObjective
+
     research: NotRequired[ResearchResult]
     analysis: NotRequired[AnalysisResult]
     strategy: NotRequired[StrategyResult]
 
 
-def supervisor(state: AgentState) -> Literal["research", "analysis", "strategy", "finish"]:
-    """Route using the guarded supervisor without storing routing state."""
+def supervisor(
+    state: AgentState
+) -> Literal[
+    "research",
+    "analysis",
+    "strategy",
+    "finish"
+]:
+
     context: WorkflowContext = {
         "query": state["query"],
-        "research_status": state["research"]["status"] if "research" in state else None,
-        "analysis_status": state["analysis"]["status"] if "analysis" in state else None,
-        "strategy_status": state["strategy"]["status"] if "strategy" in state else None,
+        "objective": state["objective"],
+
+        "research_status": (
+            state["research"]["status"]
+            if "research" in state else None
+        ),
+
+        "analysis_status": (
+            state["analysis"]["status"]
+            if "analysis" in state else None
+        ),
+
+        "strategy_status": (
+            state["strategy"]["status"]
+            if "strategy" in state else None
+        )
     }
+
     decision = run_supervisor(context)
-    print(f"Supervisor [{decision['decision_source']}]: {decision['reason']}")
+
+    print(
+        f"Supervisor [{decision['decision_source']}]: "
+        f"{decision['reason']}"
+    )
+
     return decision["next_agent"]
 
 def research_agent(state: AgentState):
@@ -78,8 +110,11 @@ bank pursue in 2026 to improve operational
 efficiency and customer experience while
 managing regulatory and operational risks?
 """
-    for event in app.stream({
-        "query": query
-    },
-    stream_mode="updates"):
+    for event in app.stream(
+        {
+            "query": query,
+            "objective": "strategy"
+        },
+        stream_mode="updates"
+    ):
         print(event)
