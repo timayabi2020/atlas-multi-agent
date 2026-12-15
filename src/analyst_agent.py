@@ -1,5 +1,8 @@
-# The analyst consumes the research agents output and transforms it into meaningfull business intelligence
-# Analyst result include, key insights, business implications, opportunities, risks and evidence gaps
+"""Turn supplied research evidence into validated business analysis.
+
+The analyst does not search independently. Optional user memory personalizes
+the analysis but is not treated as research evidence.
+"""
 
 import json
 
@@ -15,6 +18,7 @@ from langchain_groq import ChatGroq
 from token_utils import build_budgeted_messages
 from telemetry import trace_operation
 
+# Provider-generated content; execution status and errors are application-owned.
 class AnalysisContent(TypedDict):
     key_insights: List[str]
     business_implications: List[str]
@@ -91,6 +95,7 @@ analysis_model = analysis_llm.with_structured_output(
 
 
 def _failed_analysis(error: str) -> AnalysisResult:
+    """Log the failure and return an explicitly failed, empty analysis."""
     print(f"Analysis failed: {error}")
     return {
         "key_insights": [],
@@ -107,7 +112,11 @@ def build_analysis_context(
     research_result: ResearchResult,
     memory_context: str = "[]"
 ) -> dict:
+    """Build model input from evidence and a JSON-encoded memory list.
 
+    The research summary is deliberately excluded so it cannot substitute for
+    the underlying snippets. Invalid memory JSON propagates to the caller.
+    """
     return {
         "query": query,
 
@@ -130,7 +139,11 @@ def run_analysis(
     research_result: ResearchResult,
     memory_context: str = "[]",
 ) -> AnalysisResult:
+    """Analyze usable evidence with strict schema validation and a token budget.
 
+    Unsupported research, missing evidence, budget exhaustion, and handled
+    provider/parser errors return a failed result rather than partial analysis.
+    """
     if research_result["status"] not in (
         "completed",
         "completed_with_search_errors"

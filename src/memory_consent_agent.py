@@ -1,3 +1,9 @@
+"""Classify expressed storage consent for one candidate in message context.
+
+Consent classification is not persistence authorization; sensitivity and policy
+are evaluated separately. The executable experiments use live model requests.
+"""
+
 import json
 from typing import TypedDict, Literal, NotRequired
 
@@ -14,6 +20,7 @@ class ConsentContent(TypedDict):
     reason: str
 
 
+# None distinguishes a failed classification from a valid "unknown" label.
 class ConsentResult(TypedDict):
     status: Literal["completed", "failed"]
     consent: MemoryConsent | None
@@ -97,6 +104,7 @@ structured_model = model.with_structured_output(
 
 
 def _failed_classification(error: str) -> ConsentResult:
+    """Report the failure with no inferred consent and no candidate values."""
     print(f"Memory consent classification failed: {error}")
     return {
         "status": "failed",

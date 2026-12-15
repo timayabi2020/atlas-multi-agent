@@ -1,3 +1,9 @@
+"""Classify semantic differences without deciding or executing storage writes.
+
+Verbatim evidence must support the relationship in the current user message;
+provider/parser failures return an ambiguous, explicitly failed outcome.
+"""
+
 import json
 from typing import TypedDict, Literal, NotRequired
 
@@ -17,6 +23,7 @@ ConflictClassification = Literal[
     "ambiguous"
 ]
 
+# The evidence quotation comes from the current message, not stored metadata.
 class ConflictContent(TypedDict):
     classification: ConflictClassification
     reason: str
@@ -97,6 +104,7 @@ conflict_model = model.with_structured_output(
 
 
 def _failed_classification(error: str) -> ConflictResult:
+    """Report a classification failure that cannot authorize a memory change."""
     print(f"Memory conflict classification failed: {error}")
     return {
         "classification": "ambiguous",

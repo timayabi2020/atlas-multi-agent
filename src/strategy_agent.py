@@ -1,4 +1,8 @@
-# The strategy agent is responsible for strategic recommendations, implementation priorities, success metrics, resource considerations and risk mitigation.
+"""Generate structured strategies from supplied evidence and analysis.
+
+Context budgeting may remove sources; the returned provenance records only
+the URLs actually supplied to the model for downstream citation checks.
+"""
 
 import json
 import os
@@ -16,6 +20,7 @@ from token_utils import (
 )
 from telemetry import trace_operation
 
+# Supporting sources must come from the evidence retained in the model input.
 class Recommendation(TypedDict):
     title: str
     description: str
@@ -26,6 +31,7 @@ class Recommendation(TypedDict):
     risks: list[str]
     supporting_sources: list[str]
 
+# All five provider-generated sections are required, even when lists are empty.
 class StrategyContent(TypedDict):
     executive_summary: str
     recommendations: list[Recommendation]
@@ -33,6 +39,7 @@ class StrategyContent(TypedDict):
     assumptions: list[str]
     limitations: list[str]
 
+# Provenance is added locally, not trusted to the model to report.
 class StrategyResult(StrategyContent):
     status: Literal["completed", "failed"]
     error: NotRequired[str]
@@ -137,7 +144,11 @@ def build_strategy_context(
     analysis_result: AnalysisResult,
     memory_context: str = "[]"
 ) -> dict:
+    """Combine the query, raw evidence, analysis, and decoded user context.
 
+    Research summaries are omitted to keep recommendations tied to the supplied
+    evidence. Neither input result is modified.
+    """
     return {
         "query": query,
 
@@ -170,6 +181,7 @@ def build_strategy_context(
     }
 
 def _failed_strategy(error: str) -> StrategyResult:
+    """Log the failure and return an explicitly failed, empty strategy."""
     print(f"Strategy failed: {error}")
     return {
         "executive_summary": "",
@@ -184,7 +196,11 @@ def _failed_strategy(error: str) -> StrategyResult:
 
 @trace_operation("strategy")
 def run_strategy(query: str, research_result: ResearchResult, analysis_result: AnalysisResult, memory_context: str = "[]") -> StrategyResult:
-    """Return validated strategy content or an explicit failure."""
+    """Return a strictly validated strategy or an explicit failure.
+
+    Requires usable research and completed analysis. Source provenance reflects
+    the budgeted input, which can contain fewer sources than the research result.
+    """
     if research_result["status"] not in ("completed", "completed_with_search_errors"):
         return _failed_strategy(
             f"Research status does not support strategy: {research_result['status']}"
@@ -212,6 +228,7 @@ def run_strategy(query: str, research_result: ResearchResult, analysis_result: A
         )
         supplied_context = json.loads(messages[1].content)
 
+        # Critic checks must use retained sources, not evidence dropped for budget.
         supplied_source_urls = list(dict.fromkeys(
             item["url"].strip()
             for item in supplied_context["evidence"]

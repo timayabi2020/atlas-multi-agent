@@ -1,3 +1,8 @@
+"""Score workflow structure deterministically without making model requests.
+
+Metrics measure completion, evidence shape, source provenance, and verification.
+They do not judge semantic correctness or establish factual accuracy.
+"""
 
 from typing import TypedDict
 
@@ -9,6 +14,7 @@ EVALUATION_VERSION = "1.0"
 TARGET_EVIDENCE_SOURCES = 5
 
 
+# None means a metric is unavailable/inapplicable, not a score of zero.
 class EvaluationResult(TypedDict):
 
     evaluation_version: str
@@ -40,7 +46,7 @@ def calculate_score(
     numerator: int,
     denominator: int
 ) -> float | None:
-
+    """Return a percentage capped at 100, or None for a zero denominator."""
     if denominator == 0:
 
         return None
@@ -52,7 +58,7 @@ def calculate_score(
 
 
 def is_nonempty_text(value) -> bool:
-
+    """Accept only strings containing at least one non-whitespace character."""
     return (
         isinstance(value, str)
         and bool(value.strip())
@@ -60,7 +66,7 @@ def is_nonempty_text(value) -> bool:
 
 
 def is_valid_url(value) -> bool:
-
+    """Check HTTP(S) URL shape without fetching or verifying the source."""
     if not is_nonempty_text(value):
 
         return False
@@ -80,7 +86,7 @@ def is_valid_url(value) -> bool:
 
 
 def is_nonempty_text_list(value) -> bool:
-
+    """Require a nonempty list whose every item is nonblank text."""
     return (
         isinstance(value, list)
         and bool(value)
@@ -95,7 +101,7 @@ def evaluate_task_completion(
     workflow: dict,
     objective: str
 ) -> float:
-
+    """Score accepted statuses for the stages required by a workflow objective."""
     required_stages = ["research"]
 
     if objective in ("analysis", "strategy"):
@@ -143,7 +149,12 @@ def evaluate_workflow(
     workflow: dict,
     objective: str
 ) -> EvaluationResult:
+    """Evaluate validated workflow results using applicable structural metrics.
 
+    Citation credit requires provenance from the actual strategy input. Overall
+    scores cannot exceed stage completion, and missing strategy verification or
+    citation prerequisites caps the result below 50. Invalid objectives raise.
+    """
     if objective not in (
         "research",
         "analysis",

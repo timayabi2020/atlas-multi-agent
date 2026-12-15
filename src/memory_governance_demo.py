@@ -1,3 +1,9 @@
+"""Apply deterministic memory policy to validated sensitivity and consent labels.
+
+Disabled memory, restricted data, and denied consent block storage; unknown or
+insufficient consent requires confirmation. No classifier or storage is invoked.
+"""
+
 from typing import Literal, TypedDict
 
 MemorySensitivity = Literal[

@@ -1,3 +1,9 @@
+"""Extract conservative durable-memory candidates without persisting them.
+
+Strict output validation checks shape and verbatim evidence. Credential
+heuristics add a defensive filter but are not comprehensive secret detection.
+"""
+
 import re
 from typing import Annotated, TypedDict, Literal, NotRequired
 
@@ -19,6 +25,7 @@ MemoryCategory = Literal[
 MAX_MEMORY_KEY_LENGTH = 64
 MAX_MEMORY_VALUE_LENGTH = 1000
 
+# evidence must be copied verbatim; reason explains future usefulness, not consent.
 class MemoryCandidate(TypedDict):
     category: MemoryCategory
     key: Annotated[str, Field(
@@ -32,6 +39,7 @@ class MemoryCandidate(TypedDict):
 class ExtractionContent(TypedDict):
     memories: list[MemoryCandidate]
 
+# A failed extraction returns no candidates, avoiding partial unvalidated writes.
 class ExtractionResult(ExtractionContent):
     status: Literal["completed", "failed"]
     error: NotRequired[str]
@@ -133,6 +141,7 @@ extraction_model = model.with_structured_output(
 
 
 def _failed_extraction(error: str) -> ExtractionResult:
+    """Report a sanitized extraction failure without retaining candidate values."""
     print(f"Memory extraction failed: {error}")
     return {"memories": [], "status": "failed", "error": error}
 

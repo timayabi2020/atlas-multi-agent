@@ -1,3 +1,8 @@
+"""Collect context-local execution spans without recording request payloads.
+
+Decorators preserve return values and re-raise exceptions. Without an active
+session they call through normally; persistence is handled by telemetry_storage.
+"""
 
 import uuid
 
@@ -17,6 +22,7 @@ TelemetryStatus = Literal[
 ]
 
 
+# Store exception type only, never messages, arguments, or model/memory content.
 class TelemetryEvent(TypedDict):
 
     execution_id: str
@@ -32,18 +38,19 @@ class TelemetryEvent(TypedDict):
 
 
 class TelemetryCollector:
+    """Accumulate metadata-only span events for a single execution."""
 
     def __init__(self, execution_id: str):
-
+        """Create an empty trace associated with the caller's execution ID."""
         self.execution_id = execution_id
         self.events: list[TelemetryEvent] = []
 
     def record(self, event: TelemetryEvent):
-
+        """Append a span event to the in-memory trace without persisting it."""
         self.events.append(event)
 
     def get_events(self) -> list[TelemetryEvent]:
-
+        """Return event copies so consumers cannot mutate the collected trace."""
         return [
             event.copy()
             for event in self.events
@@ -68,7 +75,11 @@ active_span: ContextVar[
 
 @contextmanager
 def telemetry_session(execution_id: str):
+    """Yield a fresh collector and restore the previous context on every exit.
 
+    Resetting ContextVar tokens also preserves enclosing sessions when calls
+    are nested or an instrumented operation raises.
+    """
     collector = TelemetryCollector(execution_id)
 
     collector_token = active_collector.set(
@@ -140,7 +151,12 @@ def resolve_status(result) -> TelemetryStatus:
 
 
 def trace_operation(component: str):
+    """Decorate a synchronous operation with a timed, parent-linked span.
 
+    Returned statuses determine the span outcome. Exceptions retain their
+    original propagation, while the finally block records a failed span and
+    restores the parent span.
+    """
     def decorator(function):
 
         @wraps(function)

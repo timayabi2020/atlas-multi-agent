@@ -29,6 +29,66 @@ Users choose how far the workflow should proceed:
 Failed prerequisites stop downstream stages. Search errors can produce a
 partial research result rather than discarding successfully collected evidence.
 
+## Conceptual model
+
+Atlas is a supervised team of specialists working on a shared business question.
+The user defines the objective; the supervisor decides which specialist should
+act next; each specialist contributes to shared workflow state. Governed memory
+provides optional personalization, while telemetry and evaluation make the
+execution observable.
+
+```mermaid
+flowchart TD
+    User["Business user"] --> UI["Streamlit interface"]
+    UI --> Supervisor
+
+    subgraph Orchestration["LangGraph orchestration"]
+        Supervisor["Intelligent supervisor<br/>Objective-aware routing"]
+        Supervisor --> Research["Research"]
+        Supervisor --> Analyst["Analyst"]
+        Supervisor --> Strategy["Strategy"]
+        Strategy --> Critic["Critic agent"]
+
+        Research <--> Shared["Shared workflow state"]
+        Analyst <--> Shared
+        Strategy <--> Shared
+        Critic <--> Shared
+        Shared -.->|"Stage statuses"| Supervisor
+    end
+
+    UI -.->|"Explicit memory requests"| Memory["Governed memory"]
+    Memory -.->|"Approved context"| Analyst
+    Memory -.->|"Approved context"| Strategy
+    Shared --> Response["Final response"]
+    Shared -.-> Observability["Telemetry and evaluation"]
+
+    style Orchestration stroke-dasharray: 5 5
+```
+
+The specialist boxes represent separate responsibilities, **not parallel
+execution**. The chosen objective determines the sequential stages, and the
+critic checks only a successfully completed strategy.
+
+### Core concepts
+
+| Concept | Meaning |
+| --- | --- |
+| Business request | A question and an objective: collect evidence, derive insights, or develop a strategy. |
+| Intelligent supervisor | A coordinator, not the answer writer. It uses the objective and stage statuses to select the next permitted action or finish. |
+| Specialist agents | Research gathers evidence; the analyst interprets it; strategy proposes actions; the critic checks the strategy's structure and citations. |
+| Shared workflow state | The current request's query, objective, optional memory context, and stage results. Agents read this state and contribute their outputs to it. |
+| Governed memory | Longer-lived user context, separate from execution state. Explicit memory requests manage it; intelligence requests only retrieve approved context for analysis and strategy when enabled. |
+| Final response | The objective-appropriate outputs, execution status, and warnings presented to the user. |
+| Telemetry and evaluation | Cross-cutting capabilities that describe how the workflow ran and assess its structural quality, not its factual truth. |
+
+Two kinds of state serve different purposes: **workflow state** tracks progress
+within an execution and can be checkpointed; **governed memory** carries eligible
+user context across executions. Neither stored preferences nor prior workflow
+outputs automatically become verified research evidence.
+
+This conceptual view explains the roles and relationships. The architecture
+below shows the service boundary, implementation components, and storage.
+
 ## System architecture
 
 ```mermaid
@@ -118,7 +178,7 @@ not the application's default runtime storage.
 - **Interface:** Streamlit and pandas
 - **Workflow orchestration:** LangGraph
 - **Model integration:** LangChain and Groq
-- **Web research:** DDGS
+- **Web research:** DDGS using its Yahoo backend
 - **Structured validation:** Pydantic
 - **Token estimation:** tiktoken
 - **Persistence:** SQLite
@@ -302,6 +362,11 @@ project's incremental development; their location in `src/` is intentional.
 - **Evidence quality:** search snippets are unverified. Critic acceptance and
   structural evaluation scores do not establish factual accuracy or business
   suitability; human review remains necessary.
+- **Source URLs:** Yahoo results are used instead of automatically mixing search
+  backends. Scheme-relative links receive an HTTPS scheme; invalid or opaque
+  relative paths are omitted and reported as search errors. If valid results
+  remain, research continues with a partial-search status instead of discarding
+  them.
 - **Deletion scope:** deleting a memory record does not erase historical
   checkpoints or other historical artifacts.
 - **Provider limits:** HTTP 429 indicates a provider rate or quota limit. Check

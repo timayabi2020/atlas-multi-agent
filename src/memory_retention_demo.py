@@ -1,3 +1,9 @@
+"""Apply category-based fixed, sliding, or indefinite retention to record copies.
+
+Fixed expiration is anchored to creation; sliding expiration follows the latest
+update. Helpers calculate metadata only and never delete or write stored records.
+"""
+
 from memory_metadata_demo import (
     MemoryRecord,
     create_memory_record,

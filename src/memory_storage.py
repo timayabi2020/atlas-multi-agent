@@ -1,3 +1,8 @@
+"""Open application memory and checkpoint databases with managed lifetimes.
+
+ATLAS_DATA_DIR is resolved at import; its default is repository-root data/.
+Directories and tables are initialized on demand, not merely by importing.
+"""
 
 import os
 
@@ -21,6 +26,7 @@ DATA_DIR = Path(
 
 @contextmanager
 def open_memory_store():
+    """Yield an initialized SQLite memory store and close it on context exit."""
 
     DATA_DIR.mkdir(
         parents=True,
@@ -40,6 +46,7 @@ def open_memory_store():
 
 @contextmanager
 def open_checkpointer():
+    """Yield an initialized SQLite checkpointer and close it on context exit."""
 
     DATA_DIR.mkdir(
         parents=True,

@@ -1,3 +1,9 @@
+"""Streamlit entry point for intelligence, memory, and operational dashboards.
+
+Page actions delegate to the Atlas service and storage helpers. Session state
+retains the current demo identity, thread, and latest results across rerenders;
+it does not authenticate users or replace persistent governed memory.
+"""
 
 import os
 import json
@@ -72,7 +78,7 @@ METRIC_LABELS = {
 # ==================================================
 
 def initialize_session():
-
+    """Initialize missing session values without discarding existing results."""
     defaults = {
         "user_id": os.getenv(
             "ATLAS_DEMO_USER",
@@ -105,7 +111,7 @@ initialize_session()
 # ==================================================
 
 def format_percentage(value):
-
+    """Format a percentage score, preserving unavailable samples as N/A."""
     if value is None:
 
         return "N/A"
@@ -114,7 +120,7 @@ def format_percentage(value):
 
 
 def format_latency(value):
-
+    """Format milliseconds as ms or seconds, with N/A for missing samples."""
     if value is None:
 
         return "N/A"
@@ -127,7 +133,7 @@ def format_latency(value):
 
 
 def display_status(status):
-
+    """Render a result status using consistent success/warning/error styling."""
     label = str(status).replace(
         "_", " "
     ).title()
@@ -161,7 +167,7 @@ def display_status(status):
 
 
 def display_list(title, items):
-
+    """Render a labeled list only when there are items to display."""
     if not items:
 
         return
@@ -174,7 +180,7 @@ def display_list(title, items):
 
 
 def display_evaluation(evaluation):
-
+    """Render applicable structural scores and explain their factual limits."""
     if not evaluation:
 
         st.info("No evaluation available.")
@@ -225,7 +231,7 @@ def display_evaluation(evaluation):
 # ==================================================
 
 def display_research(research):
-
+    """Render the report, expandable evidence records, and raw research output."""
     if not research:
 
         st.info("Research was not executed.")
@@ -280,7 +286,7 @@ def display_research(research):
 # ==================================================
 
 def display_analysis(analysis):
-
+    """Render analysis categories or indicate that the stage was not executed."""
     if not analysis:
 
         st.info("Analysis was not executed.")
@@ -312,7 +318,7 @@ def display_analysis(analysis):
 
 
 def display_strategy(strategy, critic):
-
+    """Render recommendations and flag strategies without critic acceptance."""
     if not strategy:
 
         st.info("Strategy was not executed.")
@@ -426,7 +432,7 @@ def display_strategy(strategy, critic):
 # ==================================================
 
 def display_critic(critic):
-
+    """Render deterministic diagnostics without implying factual verification."""
     if not critic:
 
         st.info("Critic was not executed.")
@@ -491,7 +497,7 @@ def display_critic(critic):
 # ==================================================
 
 def intelligence_page():
-
+    """Submit objective-aware requests and display the session's latest result."""
     st.title("Intelligence Workspace")
 
     st.caption(
@@ -705,7 +711,7 @@ def intelligence_page():
 # ==================================================
 
 def memory_page():
-
+    """Process explicit memory instructions and list active approved records."""
     st.title("Intelligent Memory")
 
     st.caption(
@@ -908,7 +914,7 @@ def memory_page():
 # ==================================================
 
 def observability_page():
-
+    """Show stored execution/agent metrics and selectable traces with load errors."""
     st.title("Observability")
 
     st.caption(
@@ -1180,7 +1186,7 @@ def observability_page():
 # ==================================================
 
 def evaluations_page():
-
+    """Show version-specific structural metrics and historical evaluation detail."""
     st.title("Evaluation Dashboard")
 
     st.caption(
@@ -1395,7 +1401,7 @@ def evaluations_page():
 # ==================================================
 
 def system_page():
-
+    """Explain architecture, safe configuration metadata, storage, and limitations."""
     st.title("System Architecture")
 
     st.caption(

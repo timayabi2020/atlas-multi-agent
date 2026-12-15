@@ -1,3 +1,9 @@
+"""Map known category-specific memory aliases to stable storage keys.
+
+This application helper retains its demo name; running it directly checks the
+alias table locally without a model or database.
+"""
+
 MEMORY_KEY_ALIASES = {
     "profile": {
         "full_name": "name",
@@ -21,6 +27,7 @@ def canonicalize_key(
         category: str,
         key: str
 ) -> str:
+    """Resolve a known alias exactly; preserve unknown keys and categories."""
     return MEMORY_KEY_ALIASES.get(category, {}).get(key, key)
 
 

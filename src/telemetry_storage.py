@@ -1,3 +1,8 @@
+"""Persist execution traces and calculate historical operational metrics.
+
+SQLite transactions store an execution with its events in telemetry.db. Query
+helpers report observed reliability and latency, not provider token usage/cost.
+"""
 
 import sqlite3
 import math
@@ -26,7 +31,10 @@ class ExecutionRecord(TypedDict):
 
 @contextmanager
 def open_telemetry_database():
+    """Yield a schema-initialized SQLite connection with foreign keys and WAL.
 
+    Commit on success, roll back on failure, and always close the connection.
+    """
     memory_storage.DATA_DIR.mkdir(
         parents=True,
         exist_ok=True
@@ -71,7 +79,7 @@ def open_telemetry_database():
 
 
 def initialize_database(connection):
-
+    """Create execution/event tables and query indexes if they do not exist."""
     connection.executescript("""
         CREATE TABLE IF NOT EXISTS executions (
             execution_id TEXT PRIMARY KEY,
@@ -115,7 +123,11 @@ def save_execution(
     execution: ExecutionRecord,
     events: list[TelemetryEvent]
 ):
+    """Insert one execution and its events in the same transaction.
 
+    Reject mismatched execution IDs before writing. Duplicate identifiers and
+    database failures propagate rather than silently replacing historical data.
+    """
     if any(
         event["execution_id"]
         != execution["execution_id"]
@@ -180,7 +192,7 @@ def save_execution(
 def get_recent_executions(
     limit: int = 100
 ) -> list[dict]:
-
+    """Return newest executions first; reject nonpositive or non-integer limits."""
     if type(limit) is not int or limit < 1:
 
         raise ValueError("Invalid execution limit.")
@@ -200,7 +212,7 @@ def get_recent_executions(
 def get_execution_trace(
     execution_id: str
 ) -> list[dict]:
-
+    """Return an execution's span events in chronological start-time order."""
     with open_telemetry_database() as connection:
 
         rows = connection.execute("""
@@ -217,7 +229,7 @@ def calculate_percentile(
     values: list[float],
     percentile: float
 ) -> float | None:
-
+    """Calculate a nearest-rank percentile in (0, 100], or None for no samples."""
     if not 0 < percentile <= 100:
 
         raise ValueError("Invalid percentile.")
@@ -241,7 +253,7 @@ def percentage(
     numerator: int,
     denominator: int
 ) -> float | None:
-
+    """Return a two-decimal percentage, or None when no denominator exists."""
     if denominator == 0:
 
         return None
@@ -253,7 +265,11 @@ def percentage(
 
 
 def get_operational_metrics() -> dict:
+    """Aggregate intelligence reliability, memory selection, and latency.
 
+    Completed-with-warning executions count as successful. Memory-only requests
+    are excluded, and rates/latencies without samples are reported as None.
+    """
     with open_telemetry_database() as connection:
 
         executions = [
@@ -345,7 +361,11 @@ def get_operational_metrics() -> dict:
 
 
 def get_agent_metrics() -> list[dict]:
+    """Aggregate spans by component, ordered by average latency descending.
 
+    Reliability includes warning outcomes but excludes skipped invocations from
+    its denominator. Nested spans are measured independently, not summed.
+    """
     with open_telemetry_database() as connection:
 
         rows = connection.execute("""

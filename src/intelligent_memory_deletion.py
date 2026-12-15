@@ -1,3 +1,9 @@
+"""Execute inventory-constrained, single-record memory deletion.
+
+Intent classification is separate from execution. The caller supplies the user
+identity; ambiguous targets and bulk-deletion intents never trigger writes.
+"""
+
 from typing import TypedDict, Literal
 
 from langgraph.store.base import BaseStore
@@ -5,6 +11,7 @@ from langgraph.store.memory import InMemoryStore
 from memory_deletion_agent import DeletionIntent, classify_deletion_intent
 
 
+# deleted_count reports actual removals, not the number of classified targets.
 class DeletionExecutionResult(TypedDict):
     status: Literal[
         "deleted", "not_found", "no_deletion", "clarification_required", "unsupported", "failed"

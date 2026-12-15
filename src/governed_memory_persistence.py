@@ -1,3 +1,8 @@
+"""Persist memory candidates only after governance and conflict resolution.
+
+Stored identities use (user, category) namespaces and canonical keys. Writes
+attach lifecycle, retention, provenance, sensitivity, and consent metadata.
+"""
 
 from typing import TypedDict, Literal
 
@@ -32,6 +37,7 @@ MemoryOperation = Literal[
 ]
 
 
+# Non-write outcomes retain the existing version when one is available.
 class GovernedPersistenceResult(TypedDict):
     category: str
     key: str
@@ -51,7 +57,12 @@ def persist_governed_memory(
     store: BaseStore,
     memory_enabled: bool = True
 ) -> GovernedPersistenceResult:
+    """Evaluate one candidate and return its explicit storage operation.
 
+    Governance precedes store access. Existing inactive records are not
+    reactivated implicitly, and differing values require a confirmed semantic
+    change before an update. Denials and unresolved conflicts do not write.
+    """
     category = ""
     key = ""
     governance_decision = None

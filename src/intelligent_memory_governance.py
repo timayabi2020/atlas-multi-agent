@@ -1,3 +1,9 @@
+"""Combine sensitivity and consent classification with fail-closed policy.
+
+This gate never accesses storage. It validates evidence first, skips classifiers
+when memory is disabled, and rejects restricted data before consent evaluation.
+"""
+
 import json
 from typing import TypedDict, Literal, NotRequired
 
@@ -16,6 +22,7 @@ from memory_consent_agent import (
     classify_memory_consent
 )
 
+# Unknown classifier results remain None; a failed gate always denies storage.
 class IntelligentGovernanceResult(TypedDict):
     status: Literal["completed", "failed"]
     sensitivity: MemorySensitivity | None
@@ -89,6 +96,7 @@ def _failed_governance(
     error: str,
     sensitivity: MemorySensitivity | None = None,
 ) -> IntelligentGovernanceResult:
+    """Log a gate failure without disclosing candidate content or granting consent."""
     print(f"Memory governance evaluation failed: {error}")
     return {
         "status": "failed",

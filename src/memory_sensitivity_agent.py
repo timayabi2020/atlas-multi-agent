@@ -1,3 +1,9 @@
+"""Classify candidate sensitivity independently of consent and persistence.
+
+The model considers every candidate field and returns a validated label.
+The executable experiments use fictional inputs but make live provider calls.
+"""
+
 import json
 from typing import TypedDict, Literal, NotRequired
 
@@ -13,6 +19,7 @@ class SensitivityContent(TypedDict):
     sensitivity: MemorySensitivity
     reason: str
 
+# None denotes an operational failure, never an assumed low-sensitivity default.
 class SensitivityResult(TypedDict):
     status: Literal["completed", "failed"]
     sensitivity: MemorySensitivity | None
@@ -73,6 +80,7 @@ structured_model = model.with_structured_output(
 
 
 def _failed_classification(error: str) -> SensitivityResult:
+    """Report the failure without assigning a permissive sensitivity label."""
     print(f"Memory sensitivity classification failed: {error}")
     return {
         "status": "failed",

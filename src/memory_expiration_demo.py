@@ -1,3 +1,9 @@
+"""Evaluate memory expiry and lifecycle eligibility without storage side effects.
+
+Expiration is inclusive at the deadline and uses timezone-aware timestamps.
+Maintenance returns updated copies rather than mutating or deleting records.
+"""
+
 from memory_metadata_demo import MemoryRecord
 from memory_retention_demo import apply_retention_policy
 from datetime import datetime, timezone

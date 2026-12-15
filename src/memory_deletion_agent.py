@@ -1,3 +1,9 @@
+"""Classify explicit deletion intent against a caller-supplied user inventory.
+
+Targets must match inventory identities and deletion evidence must be verbatim.
+This module never deletes records or authenticates the inventory's owner.
+"""
+
 import json
 from typing import TypedDict, Literal, NotRequired
 
@@ -16,6 +22,7 @@ DeletionIntent = Literal[
     "ambiguous"
 ]
 
+# Nullable targets encode intent scope; classification alone does not delete data.
 class DeletionContent(TypedDict):
     intent: DeletionIntent
     category: str | None
@@ -97,6 +104,7 @@ deletion_model = model.with_structured_output(
 
 
 def _failed_classification(error: str) -> DeletionIntentResult:
+    """Report failure with an ambiguous intent and no authorized target."""
     print(f"Deletion intent classification failed: {error}")
     return {
         "intent": "ambiguous",

@@ -1,3 +1,8 @@
+"""Manage explicit memory instructions and retrieve approved user context.
+
+Identity naming checks prevent accidental cross-user routing but are not
+authentication. Retrieval is read-only and excludes legacy or ineligible records.
+"""
 
 import json
 
@@ -33,6 +38,7 @@ from token_utils import count_tokens
 from telemetry import trace_operation
 
 
+# Retrieval exposes a reduced payload, not the full stored provenance record.
 class RetrievedMemory(TypedDict):
     category: str
     key: str
@@ -41,6 +47,7 @@ class RetrievedMemory(TypedDict):
     updated_at: str
 
 
+# Policy denials remain per-candidate outcomes, separate from processing errors.
 class MemoryProcessingResult(TypedDict):
     status: Literal[
         "completed",
@@ -57,14 +64,15 @@ class MemoryProcessingResult(TypedDict):
 
 
 class MemoryManager:
+    """Coordinate memory operations against a caller-owned LangGraph store."""
 
     def __init__(self, store: BaseStore):
-
+        """Retain the store; the caller remains responsible for closing it."""
         self.store = store
 
     @staticmethod
     def validate_user(user_id: str):
-
+        """Require a nonblank, trimmed identity without the thread separator."""
         if (
             not isinstance(user_id, str)
             or not user_id.strip()
@@ -81,7 +89,7 @@ class MemoryManager:
         thread_id: str,
         message_id: str
     ):
-
+        """Validate identity syntax and thread prefix, not authenticated ownership."""
         cls.validate_user(user_id)
 
         prefix = f"{user_id}:"
@@ -112,7 +120,12 @@ class MemoryManager:
         message_id: str,
         memory_enabled: bool = True
     ) -> MemoryProcessingResult:
+        """Process deletion first, then extract and govern durable candidates.
 
+        Deletion remains available when new storage is disabled. All candidates
+        are validated before persistence, but permitted writes are individual,
+        not an atomic batch. Processing failures are returned in status/reason.
+        """
         result: MemoryProcessingResult = {
             "status": "failed",
             "deletion": None,
@@ -282,7 +295,12 @@ class MemoryManager:
         user_id: str,
         memory_enabled: bool = True
     ) -> list[RetrievedMemory]:
+        """Return approved, active user records ordered by newest update first.
 
+        Paginate the store and exclude incorrect namespaces, expired or archived
+        records, denied/restricted content, and malformed lifecycle metadata.
+        Invalid arguments and store failures propagate; disabled retrieval is empty.
+        """
         self.validate_user(user_id)
 
         if not isinstance(memory_enabled, bool):
@@ -420,7 +438,12 @@ class MemoryManager:
         max_memories: int = 10,
         max_tokens: int = 500
     ) -> str:
+        """Serialize a recency-selected context within count and token limits.
 
+        Oversized records are skipped rather than truncated, allowing smaller
+        records later in the list to fit. Return a JSON list, including ``[]``
+        when empty; raise ValueError for invalid limits or an unusable budget.
+        """
         for value in (max_memories, max_tokens):
 
             if type(value) is not int or value < 1:

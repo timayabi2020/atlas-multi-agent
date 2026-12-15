@@ -5,8 +5,68 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage
 
 from main import app
-from research_agent import run_research
+from research_agent import run_research, web_search
 from supervisor_agent import deterministic_fallback
+
+
+class WebSearchTests(unittest.TestCase):
+    def test_search_uses_yahoo_and_preserves_direct_urls(self):
+        url = "https://example.com/report%2F2026?topic=AI%20adoption"
+        with patch("research_agent.DDGS") as search:
+            search.return_value.text.return_value = [
+                {"href": url, "title": "Report", "body": "Evidence"}
+            ]
+            result = json.loads(web_search.invoke({"query": "bank AI"}))
+
+        search.return_value.text.assert_called_once_with(
+            "bank AI", max_results=5, backend="yahoo"
+        )
+        self.assertEqual(result, [
+            {"url": url, "title": "Report", "snippet": "Evidence"}
+        ])
+
+    def test_protocol_relative_source_gets_an_https_scheme(self):
+        with patch("research_agent.DDGS") as search:
+            search.return_value.text.return_value = [{
+                "href": "//example.com/report?x=1&y=2",
+                "title": "Report",
+                "body": "Evidence",
+            }]
+            result = json.loads(web_search.invoke({"query": "bank AI"}))
+
+        self.assertEqual(result[0]["url"], "https://example.com/report?x=1&y=2")
+
+    def test_invalid_urls_are_reported_without_discarding_valid_results(self):
+        invalid_urls = (
+            "/go/v1/opaque-token",
+            "javascript:alert(1)",
+            "",
+            "https://",
+            "https://[broken",
+            "https://example.com/bad path",
+        )
+        with patch("research_agent.DDGS") as search:
+            search.return_value.text.return_value = [
+                {"href": url, "title": "Invalid", "body": "Unusable"}
+                for url in invalid_urls
+            ] + [{"href": "https://example.com/report", "title": "Report", "body": "Evidence"}]
+            result = json.loads(web_search.invoke({"query": "bank AI"}))
+
+        self.assertIn("error", result)
+        self.assertEqual(result["results"], [
+            {"url": "https://example.com/report", "title": "Report", "snippet": "Evidence"}
+        ])
+        self.assertNotIn("/go/v1/", json.dumps(result))
+
+    def test_opaque_redirects_are_not_presented_as_sources(self):
+        with patch("research_agent.DDGS") as search:
+            search.return_value.text.return_value = [
+                {"href": "/go/v1/opaque-token", "title": "Report", "body": "Evidence"}
+            ]
+            result = json.loads(web_search.invoke({"query": "bank AI"}))
+
+        self.assertIn("error", result)
+        self.assertEqual(result["results"], [])
 
 
 class RunResearchTests(unittest.TestCase):
@@ -112,6 +172,17 @@ class RunResearchTests(unittest.TestCase):
             result = run_research("test", max_searches=2)
         self.assertEqual(result["status"], "completed_with_search_errors")
         self.assertEqual(result["search_count"], 2)
+        self.assertEqual(result["evidence"], [evidence])
+
+    def test_partial_search_results_reach_the_report_with_error_status(self):
+        evidence = {"url": "https://example.com/report", "title": "Report", "snippet": "Text"}
+        result = self.run_with_search({
+            "error": "Search omitted an invalid source URL.",
+            "results": [evidence],
+        })
+
+        self.assertEqual(result["status"], "completed_with_search_errors")
+        self.assertEqual(result["sources"], [evidence["url"]])
         self.assertEqual(result["evidence"], [evidence])
 
 

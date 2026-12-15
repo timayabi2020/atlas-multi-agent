@@ -1,4 +1,8 @@
-# The supervisor will use an LLM to propose the next action, while deterministic python code will enforce execution rules.
+"""Route objective-aware workflows with deterministic execution guardrails.
+
+An optional model proposes actions, but Python rules control stage ordering,
+early termination, and whether the requested objective has been fulfilled.
+"""
 import json
 import os
 
@@ -17,6 +21,7 @@ WorkflowObjective = Literal[
     "strategy"
 ]
 
+# A model proposal is advisory until validate_decision checks it.
 class SupervisorProposal(TypedDict):
     next_agent: Literal[
         "research",
@@ -31,6 +36,7 @@ class SupervisorDecision(SupervisorProposal):
     decision_source: Literal["llm", "guardrail", "fallback"]
 
 
+# A None status means the stage has not run, not that it completed successfully.
 class WorkflowContext(TypedDict):
     query: str
     objective: WorkflowObjective
@@ -124,7 +130,11 @@ supervisor_model = model.with_structured_output(
 def deterministic_fallback(
     context: WorkflowContext
 ) -> SupervisorDecision:
+    """Select the required next stage without a model call.
 
+    Failures finish the workflow; already executed stages are not rerun and
+    stages beyond the requested objective are never selected.
+    """
     objective = context["objective"]
 
     def decision(
@@ -206,7 +216,11 @@ def validate_decision(
     context: WorkflowContext,
     decision: SupervisorProposal
 ) -> SupervisorDecision:
+    """Accept only the expected action with a nonblank reason.
 
+    Inconsistent proposals are replaced by the deterministic action and marked
+    as guardrail decisions rather than silently attributed to the model.
+    """
     expected = deterministic_fallback(context)
 
     if (

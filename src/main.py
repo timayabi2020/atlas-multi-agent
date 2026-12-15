@@ -1,3 +1,8 @@
+"""Assemble the objective-aware LangGraph workflow and its node adapters.
+
+Use atlas_service.run_atlas for the application boundary. Running this module
+directly executes the embedded example without the service's persistence wrapper.
+"""
 
 from typing import TypedDict, Literal, NotRequired
 
@@ -16,6 +21,7 @@ from supervisor_agent import (
 from critic_agent import run_critic, CriticResult
 
 
+# Per-execution state: missing result keys identify stages that have not run.
 class AgentState(TypedDict):
 
     query: str
@@ -37,6 +43,7 @@ def supervisor(
     "strategy",
     "finish"
 ]:
+    """Translate stage statuses into the supervisor's next routing label."""
 
     context: WorkflowContext = {
         "query": state["query"],
@@ -73,7 +80,7 @@ def supervisor(
 
 
 def research_agent(state: AgentState):
-
+    """Run research for the query without forwarding stored user memories."""
     print("Research agent executing...")
 
     return {
@@ -84,7 +91,7 @@ def research_agent(state: AgentState):
 
 
 def analyst_agent(state: AgentState):
-
+    """Analyze this execution's research with optional approved memory context."""
     print("Analyst agent executing...")
 
     return {
@@ -99,7 +106,7 @@ def analyst_agent(state: AgentState):
 
 
 def strategy_agent(state: AgentState):
-
+    """Build recommendations from this execution's research and analysis."""
     print("Strategy agent executing...")
 
     return {
@@ -115,7 +122,7 @@ def strategy_agent(state: AgentState):
 
 
 def critic_agent(state: AgentState):
-
+    """Check the strategy against the exact sources retained in its model input."""
     print("Critic agent executing...")
 
     result = run_critic(
@@ -137,7 +144,7 @@ def critic_agent(state: AgentState):
 def route_after_strategy(
     state: AgentState
 ) -> Literal["critic", "finish"]:
-
+    """Skip verification when strategy generation failed."""
     if state["strategy"]["status"] == "completed":
 
         return "critic"
@@ -146,7 +153,11 @@ def route_after_strategy(
 
 
 def build_workflow(checkpointer=None):
+    """Compile the workflow using an optional caller-managed checkpointer.
 
+    Supervisor routing runs at entry and after research/analysis. A completed
+    strategy runs the critic exactly once before the graph terminates.
+    """
     workflow = StateGraph(AgentState)
 
     workflow.add_node("research", research_agent)

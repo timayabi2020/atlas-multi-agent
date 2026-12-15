@@ -1,3 +1,8 @@
+"""Estimate model request budgets and reduce evidence without mutating inputs.
+
+These are local token estimates, not provider usage accounting or a rolling
+rate limiter. The estimate reserves space for the schema and maximum output.
+"""
 
 import json
 import tiktoken
@@ -16,6 +21,7 @@ MAX_REQUEST_TOKENS = TPM_LIMIT - TOKEN_SAFETY_MARGIN
 
 
 def count_tokens(text: str) -> int:
+    """Count text tokens using the o200k_harmony tokenizer."""
     return len(encoding.encode(text))
 
 
@@ -24,7 +30,7 @@ def estimate_request_tokens(
     schema: dict,
     max_output_tokens: int
 ) -> int:
-
+    """Sum message text, compact schema JSON, and the reserved output budget."""
     prompt_tokens = sum(
         count_tokens(message.content)
         for message in messages
@@ -49,7 +55,12 @@ def build_budgeted_messages(
     max_output_tokens: int,
     max_request_tokens: int = MAX_REQUEST_TOKENS
 ) -> tuple[list, int]:
+    """Return messages and their estimated total tokens within the given budget.
 
+    Try progressively shorter snippets, then fewer sources, starting each
+    profile from a fresh copy. Raise ValueError if no reduction profile fits;
+    never truncate unrelated context or mutate the caller's data.
+    """
     original_context = deepcopy(context)
 
     reduction_profiles = [

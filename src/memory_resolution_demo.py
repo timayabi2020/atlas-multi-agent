@@ -1,3 +1,9 @@
+"""Choose value-based memory operations without accessing storage.
+
+Exact matches are no-ops even when metadata changes. Semantic interpretation
+and governance belong to separate layers before any operation is persisted.
+"""
+
 from typing import TypedDict, Literal
 MemoryOperation = Literal[
     "CREATE",
@@ -14,7 +20,12 @@ def resolve_memory(
         incoming_memory: dict,
         explicit_correction: bool = False
 ) -> MemoryResolution:
+    """Propose create, no-op, update, or conflict from the two memory values.
 
+    Only an explicit correction permits a differing value to update directly.
+    Inputs must contain a value when present; this function does not validate
+    identity, consent, or retention eligibility.
+    """
     print("Resolving memory with existing_memory:", existing_memory, "incoming_memory:", incoming_memory, "explicit_correction:", explicit_correction)
     if existing_memory is None:
         return {"operation": "CREATE", "reason": "No existing memory."}

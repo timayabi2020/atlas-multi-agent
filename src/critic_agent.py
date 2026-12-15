@@ -1,3 +1,8 @@
+"""Perform deterministic structural and source-provenance checks on strategies.
+
+Acceptance means the configured checks passed, not that source claims or
+recommendations have been independently verified as factually correct.
+"""
 
 from typing import TypedDict, Literal
 from telemetry import trace_operation
@@ -15,6 +20,7 @@ IssueSeverity = Literal[
 ]
 
 
+# recommendation identifies an affected recommendation, not a proposed remedy.
 class CriticIssue(TypedDict):
     code: str
     severity: IssueSeverity
@@ -36,7 +42,12 @@ def run_critic(
     strategy_result: dict,
     supplied_source_urls: list[str] | None = None
 ) -> CriticResult:
+    """Check required content, priorities, and citations without model calls.
 
+    When supplied_source_urls is present, accepted citations must also belong
+    to the budgeted strategy input. Missing provenance is reported as a warning.
+    Inputs are expected to follow the agents' validated result shapes.
+    """
     issues: list[CriticIssue] = []
     checks_performed = 0
 

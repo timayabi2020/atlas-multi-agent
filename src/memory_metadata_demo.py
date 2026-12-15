@@ -1,6 +1,13 @@
+"""Construct versioned memory payloads with UTC timestamps and source provenance.
+
+Creation and update return new dictionaries; neither helper authorizes a write
+or applies retention policy. Local experiments run when executed directly.
+"""
+
 from typing import TypedDict, Literal
 from datetime import datetime, timezone
 
+# Category/key identify the store entry; they are not duplicated in this payload.
 class MemoryRecord(TypedDict):
     value: str
     evidence: str

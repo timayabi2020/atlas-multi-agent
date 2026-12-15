@@ -1,3 +1,8 @@
+"""Coordinate Atlas requests across memory, workflow execution, and observability.
+
+Intelligence requests only retrieve optional memory context; explicit memory
+requests use a separate processing path and do not execute intelligence agents.
+"""
 
 import uuid
 import json
@@ -43,6 +48,7 @@ RequestMode = Literal[
 ]
 
 
+# Application outcome; workflow/evaluation can be absent on early exits.
 class AtlasResult(TypedDict):
 
     status: Literal[
@@ -76,7 +82,12 @@ def _run_atlas(
     *,
     execution_id: str
 ) -> AtlasResult:
+    """Validate and execute one request using the supplied execution identity.
 
+    Invalid requests and execution exceptions become failed results. Optional
+    memory-retrieval failures produce warnings and do not block intelligence.
+    This function owns the memory-store and workflow-checkpointer lifetimes.
+    """
 
     if thread_id is None:
 
@@ -317,7 +328,12 @@ def run_atlas(
     request_mode: RequestMode = "intelligence",
     memory_enabled: bool = True
 ) -> AtlasResult:
+    """Run one request inside an execution-scoped telemetry collection session.
 
+    Thread IDs, when supplied, must start with ``user_id + ":"``; callers must
+    authenticate that identity separately. Available workflow state is evaluated
+    structurally. Evaluation or telemetry persistence errors become warnings.
+    """
     execution_id = uuid.uuid4().hex
 
     started_at = datetime.now(

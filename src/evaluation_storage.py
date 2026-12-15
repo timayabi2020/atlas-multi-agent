@@ -1,3 +1,8 @@
+"""Store versioned structural evaluations alongside execution telemetry.
+
+Evaluations share telemetry.db and reference an existing execution. Historical
+aggregates separate objectives and methodology versions to avoid mixed scores.
+"""
 
 import json
 
@@ -31,7 +36,7 @@ METRIC_FIELDS = (
 
 
 def initialize_evaluations(connection):
-
+    """Create the version-keyed evaluation table on the supplied connection."""
     connection.execute("""
         CREATE TABLE IF NOT EXISTS evaluations (
 
@@ -61,7 +66,11 @@ def save_evaluation(
     execution_id: str,
     evaluation: EvaluationResult
 ):
+    """Insert or update an execution's score for one evaluation version.
 
+    The referenced execution must already exist. Other methodology versions
+    remain intact; database errors propagate to the application boundary.
+    """
     with open_telemetry_database() as connection:
 
         initialize_evaluations(connection)
@@ -113,7 +122,7 @@ def save_evaluation(
 def get_recent_evaluations(
     limit: int = 100
 ) -> list[dict]:
-
+    """Return newest evaluations with execution timestamps and statuses."""
     if type(limit) is not int or limit < 1:
 
         raise ValueError(
@@ -169,7 +178,11 @@ def get_evaluation_metrics(
     objective: str = "strategy",
     evaluation_version: str = "1.0"
 ) -> dict:
+    """Average available metrics for one objective and evaluation version.
 
+    None-valued metrics are excluded from their own sample counts; no samples
+    yields None rather than a misleading zero score.
+    """
     if objective not in (
         "research",
         "analysis",
