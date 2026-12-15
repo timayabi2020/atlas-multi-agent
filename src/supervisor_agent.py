@@ -1,5 +1,6 @@
 # The supervisor will use an LLM to propose the next action, while deterministic python code will enforce execution rules.
 import json
+import os
 
 from typing import TypedDict, Literal
 from groq import APIError
@@ -7,6 +8,7 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import TypeAdapter, ValidationError
 from research_agent import model
+
 
 WorkflowObjective = Literal[
     "research",
@@ -236,6 +238,11 @@ def validate_decision(
 
 def run_supervisor(context: WorkflowContext) -> SupervisorDecision:
     """Obtain a model proposal and return a validated or explicit fallback decision."""
+    if os.getenv(
+        "SUPERVISOR_MODE", "llm"
+    ).lower() == "deterministic":
+
+        return deterministic_fallback(context)
     context = workflow_context_adapter.validate_python(context, strict=True)
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),

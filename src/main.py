@@ -1,13 +1,20 @@
+
 from typing import TypedDict, Literal, NotRequired
+
 from langgraph.graph import StateGraph, START, END
+
 from research_agent import run_research, ResearchResult
 from analyst_agent import run_analysis, AnalysisResult
 from strategy_agent import run_strategy, StrategyResult
+
 from supervisor_agent import (
     run_supervisor,
     WorkflowContext,
     WorkflowObjective
 )
+
+from critic_agent import run_critic, CriticResult
+
 
 class AgentState(TypedDict):
     query: str
@@ -16,6 +23,7 @@ class AgentState(TypedDict):
     research: NotRequired[ResearchResult]
     analysis: NotRequired[AnalysisResult]
     strategy: NotRequired[StrategyResult]
+    critic: NotRequired[CriticResult]
 
 
 def supervisor(
@@ -56,35 +64,87 @@ def supervisor(
 
     return decision["next_agent"]
 
+
 def research_agent(state: AgentState):
+
     print("Research agent executing...")
 
-    result = run_research(state["query"])
-
     return {
-        "research": result
+        "research": run_research(state["query"])
     }
 
+
 def analyst_agent(state: AgentState):
-    print("Analyst agent executing.....")
+
+    print("Analyst agent executing...")
+
     return {
-        "analysis": run_analysis(state["query"], state["research"])
+        "analysis": run_analysis(
+            state["query"],
+            state["research"]
+        )
     }
 
 
 def strategy_agent(state: AgentState):
+
     print("Strategy agent executing...")
+
     return {
-        "strategy": run_strategy(state["query"], state["research"], state["analysis"])
+        "strategy": run_strategy(
+            state["query"],
+            state["research"],
+            state["analysis"]
+        )
     }
 
 
+def critic_agent(state: AgentState):
+
+    print("Critic agent executing...")
+
+    result = run_critic(
+        research_result=state["research"],
+        strategy_result=state["strategy"],
+        supplied_source_urls=state["strategy"].get(
+            "supplied_source_urls"
+        )
+    )
+
+    print(f"Critic status: {result['status']}")
+    print(f"Checks performed: {result['checks_performed']}")
+    print(f"Errors: {result['error_count']}")
+    print(f"Warnings: {result['warning_count']}")
+
+    return {
+        "critic": result
+    }
+
+
+def route_after_strategy(
+    state: AgentState
+) -> Literal["critic", "finish"]:
+
+    if state["strategy"]["status"] == "completed":
+        return "critic"
+
+    return "finish"
+
+
+# Build workflow
+
 workflow = StateGraph(AgentState)
+
 workflow.add_node("research", research_agent)
 workflow.add_node("analysis", analyst_agent)
 workflow.add_node("strategy", strategy_agent)
+workflow.add_node("critic", critic_agent)
 
-for source in (START, "research", "analysis", "strategy"):
+
+# Supervisor-controlled routing
+
+for source in (START, "research", "analysis"):
+
     workflow.add_conditional_edges(
         source,
         supervisor,
@@ -96,20 +156,36 @@ for source in (START, "research", "analysis", "strategy"):
         }
     )
 
+
+# Mandatory verification after successful strategy
+
+workflow.add_conditional_edges(
+    "strategy",
+    route_after_strategy,
+    {
+        "critic": "critic",
+        "finish": END
+    }
+)
+
+
+# Critic is the final stage
+
+workflow.add_edge("critic", END)
+
+
 app = workflow.compile()
 
-if __name__ == "__main__":
-    # result = app.invoke({
-    #     "query": "Analyze AI trends in banking"
-    # })
 
-    # print(result)
+if __name__ == "__main__":
+
     query = """
-What AI adoption strategy should a commercial
-bank pursue in 2026 to improve operational
-efficiency and customer experience while
-managing regulatory and operational risks?
-"""
+    What AI adoption strategy should a commercial
+    bank pursue in 2026 to improve operational
+    efficiency and customer experience while
+    managing regulatory and operational risks?
+    """
+
     for event in app.stream(
         {
             "query": query,

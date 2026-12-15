@@ -1,5 +1,6 @@
 # The strategy agent is responsible for strategic recommendations, implementation priorities, success metrics, resource considerations and risk mitigation.
 
+import json
 import os
 
 from typing import TypedDict, Literal, NotRequired
@@ -35,6 +36,7 @@ class StrategyContent(TypedDict):
 class StrategyResult(StrategyContent):
     status: Literal["completed", "failed"]
     error: NotRequired[str]
+    supplied_source_urls: NotRequired[list[str]]
 
 MAX_OUTPUT_TOKENS = 2500
 
@@ -171,6 +173,13 @@ def run_strategy(query: str, research_result: ResearchResult, analysis_result: A
             schema=strategy_content_adapter.json_schema(),
             max_output_tokens=MAX_OUTPUT_TOKENS
         )
+        supplied_context = json.loads(messages[1].content)
+
+        supplied_source_urls = list(dict.fromkeys(
+            item["url"].strip()
+            for item in supplied_context["evidence"]
+            if item["url"].strip()
+        ))
 
     except ValueError as exc:
         return _failed_strategy(str(exc))
@@ -206,5 +215,6 @@ def run_strategy(query: str, research_result: ResearchResult, analysis_result: A
 
     return {
         **content,
-        "status": "completed"
+        "status": "completed",
+        "supplied_source_urls": supplied_source_urls
     }
