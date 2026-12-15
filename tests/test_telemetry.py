@@ -1,7 +1,10 @@
 import json
 import unittest
 from unittest.mock import patch
+import sys
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from langgraph.store.memory import InMemoryStore
 
 from analyst_agent import run_analysis
@@ -10,11 +13,27 @@ from governed_memory_persistence import persist_governed_memory
 from memory_manager import MemoryManager
 from strategy_agent import run_strategy
 from supervisor_agent import run_supervisor
-from telemetry import telemetry_session
+from telemetry import resolve_status, telemetry_session
 from test_critic_agent import create_research, create_strategy
 
 
 class OperationTelemetryTests(unittest.TestCase):
+    def test_nested_memory_status_is_only_used_for_memory_processed_results(self):
+        cases = [
+            ({"status": "completed"}, "completed"),
+            ({"status": "failed"}, "failed"),
+            ({"status": "completed", "memory": {"status": "disabled"}}, "completed"),
+            (
+                {"status": "memory_processed", "memory": {"status": "completed_with_errors"}},
+                "completed_with_warnings",
+            ),
+            ({"status": "memory_processed", "memory": {"status": "disabled"}}, "skipped"),
+            ({"status": "memory_processed", "memory": None}, "completed"),
+        ]
+        for result, expected in cases:
+            with self.subTest(result=result):
+                self.assertEqual(resolve_status(result), expected)
+
     def test_agent_entry_points_record_their_named_outcomes(self):
         context = {
             "query": "Test question", "objective": "research",

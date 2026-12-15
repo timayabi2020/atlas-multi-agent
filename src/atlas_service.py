@@ -17,6 +17,15 @@ from memory_storage import (
     open_memory_store,
     open_checkpointer
 )
+from time import perf_counter
+from datetime import datetime, timezone
+
+from telemetry import (
+    telemetry_session,
+    trace_operation
+)
+
+from telemetry_storage import save_execution
 
 
 RequestMode = Literal[
@@ -46,17 +55,18 @@ class AtlasResult(TypedDict):
     warnings: list[str]
     reason: str
 
-
-def run_atlas(
+@trace_operation("atlas_service")
+def _run_atlas(
     query: str,
     user_id: str,
     thread_id: str | None = None,
     objective: WorkflowObjective = "strategy",
     request_mode: RequestMode = "intelligence",
-    memory_enabled: bool = True
+    memory_enabled: bool = True,
+    *,
+    execution_id: str
 ) -> AtlasResult:
 
-    execution_id = uuid.uuid4().hex
 
     if thread_id is None:
 
@@ -325,3 +335,100 @@ def run_atlas(
         )
 
         return result
+
+
+def run_atlas(
+    query: str,
+    user_id: str,
+    thread_id: str | None = None,
+    objective: WorkflowObjective = "strategy",
+    request_mode: RequestMode = "intelligence",
+    memory_enabled: bool = True
+) -> AtlasResult:
+
+    execution_id = uuid.uuid4().hex
+
+    started_at = datetime.now(
+        timezone.utc
+    ).isoformat()
+
+    start = perf_counter()
+
+    with telemetry_session(
+        execution_id
+    ) as collector:
+
+        result = _run_atlas(
+            query=query,
+            user_id=user_id,
+            thread_id=thread_id,
+            objective=objective,
+            request_mode=request_mode,
+            memory_enabled=memory_enabled,
+            execution_id=execution_id
+        )
+
+        duration_ms = round(
+            (perf_counter() - start) * 1000,
+            3
+        )
+
+        workflow = result.get("workflow") or {}
+
+        critic = workflow.get("critic") or {}
+
+        execution = {
+            "execution_id": execution_id,
+            "started_at": started_at,
+            "duration_ms": duration_ms,
+            "objective": (
+                objective
+                if objective in (
+                    "research", "analysis", "strategy"
+                )
+                else "invalid"
+            ),
+            "request_mode": (
+                request_mode
+                if request_mode in (
+                    "intelligence", "memory"
+                )
+                else "invalid"
+            ),
+            "status": result["status"],
+            "memory_count": result["memory_count"],
+            "critic_status": critic.get("status"),
+            "warning_count": len(result["warnings"])
+        }
+
+        events = collector.get_events()
+
+    try:
+
+        save_execution(
+            execution=execution,
+            events=events
+        )
+
+    except Exception as exc:
+
+        # Telemetry failure must not cause
+        # an otherwise successful AI request to fail.
+
+        print(
+            "Telemetry persistence failed: "
+            f"{type(exc).__name__}"
+        )
+
+        result["warnings"].append(
+            "Execution telemetry could not be persisted."
+        )
+
+        if result["status"] == "completed":
+
+            result["status"] = (
+                "completed_with_warnings"
+            )
+
+    return result
+

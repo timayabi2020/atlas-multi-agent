@@ -103,6 +103,16 @@ def resolve_status(result) -> TelemetryStatus:
 
     status = result.get("status")
 
+    if status == "memory_processed":
+
+        memory = result.get("memory") or {}
+
+        if memory.get("status") == "completed_with_errors":
+            return "completed_with_warnings"
+
+        if memory.get("status") == "disabled":
+            return "skipped"
+
     if status in (
         "failed",
         "insufficient_evidence"
