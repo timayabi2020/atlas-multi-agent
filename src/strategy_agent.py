@@ -12,6 +12,7 @@ from research_agent import ResearchResult
 from analyst_agent import AnalysisResult
 from langchain_groq import ChatGroq
 from token_utils import count_tokens
+from copy import deepcopy
 
 
 class Recommendation(TypedDict):
@@ -37,6 +38,8 @@ class StrategyResult(StrategyContent):
 
 MAX_OUTPUT_TOKENS = 2500
 TPM_LIMIT = 8000
+TOKEN_SAFETY_MARGIN = 500
+MAX_REQUEST_TOKENS = TPM_LIMIT - TOKEN_SAFETY_MARGIN
 
 SYSTEM_PROMPT = """
 You are Atlas's Strategy Agent.
@@ -132,6 +135,91 @@ def build_strategy_context(query: str, research_result: ResearchResult, analysis
         }
     }
 
+def estimate_request_tokens(messages: list) -> int:
+
+    prompt_tokens = sum(
+        count_tokens(message.content)
+        for message in messages
+    )
+
+    schema_tokens = count_tokens(
+        json.dumps(
+            strategy_content_adapter.json_schema()
+        )
+    )
+
+    return (
+        prompt_tokens
+        + schema_tokens
+        + MAX_OUTPUT_TOKENS
+    )
+
+
+def build_budgeted_messages(
+    query: str,
+    research_result: ResearchResult,
+    analysis_result: AnalysisResult
+) -> tuple[list, int]:
+
+    context = deepcopy(
+        build_strategy_context(
+            query,
+            research_result,
+            analysis_result
+        )
+    )
+
+    snippet_limits = [None, 1500, 1000, 500, 250]
+
+    for snippet_limit in snippet_limits:
+
+        if snippet_limit is not None:
+
+            for evidence in context["evidence"]:
+
+                snippet = evidence["snippet"]
+
+                if len(snippet) > snippet_limit:
+                    evidence["snippet"] = (
+                        snippet[:snippet_limit]
+                        + " [truncated]"
+                    )
+
+        messages = [
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(
+                content=json.dumps(
+                    context,
+                    ensure_ascii=False,
+                    separators=(",", ":")
+                )
+            )
+        ]
+
+        estimated_tokens = estimate_request_tokens(
+            messages
+        )
+
+        print(
+            f"Estimated request tokens: "
+            f"{estimated_tokens}/{MAX_REQUEST_TOKENS}"
+        )
+
+        if estimated_tokens <= MAX_REQUEST_TOKENS:
+
+            if snippet_limit is not None:
+                print(
+                    "Context reduced. "
+                    f"Snippet limit: {snippet_limit}"
+                )
+
+            return messages, estimated_tokens
+
+    raise ValueError(
+        "Strategy request exceeds the token budget "
+        "even after context reduction."
+    )
+
 
 def _failed_strategy(error: str) -> StrategyResult:
     print(f"Strategy failed: {error}")
@@ -159,38 +247,50 @@ def run_strategy(query: str, research_result: ResearchResult, analysis_result: A
     if not research_result["evidence"]:
         return _failed_strategy("No research evidence was supplied.")
 
-    context = build_strategy_context(query, research_result, analysis_result)
-
-    messages = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(
-            content=json.dumps(context, ensure_ascii=False, separators=(",", ":"))
-        ),
-    ]
-
-    prompt_tokens = sum(
-        count_tokens(message.content)
-        for message in messages
-    )
-    schema_tokens = count_tokens(
-        json.dumps(strategy_content_adapter.json_schema())
-    )
-
-    estimated_input = prompt_tokens + schema_tokens
-    estimated_total = estimated_input + MAX_OUTPUT_TOKENS
-    print(f"Strategy prompt tokens: {prompt_tokens}")
-    print(f"Strategy schema tokens: {schema_tokens}")
-    print(f"Estimated input tokens: {estimated_input}")
-    print(f"Generation budget: {MAX_OUTPUT_TOKENS}")
-    print(f"Estimated total budget: {estimated_total}")
-    print(f"Estimated remaining budget: {TPM_LIMIT - estimated_total}")
-
-
-
+ 
     try:
-        response = strategy_model.invoke(messages)
-        content = strategy_content_adapter.validate_python(response, strict=True)
-    except (APIError, OutputParserException, ValidationError) as exc:
+
+        messages, estimated_tokens = (
+            build_budgeted_messages(
+                query,
+                research_result,
+                analysis_result
+            )
+        )
+
+    except ValueError as exc:
         return _failed_strategy(str(exc))
 
-    return {**content, "status": "completed"}
+    print(
+        f"Estimated request budget: "
+        f"{estimated_tokens}/{MAX_REQUEST_TOKENS}"
+    )
+
+    print(
+        f"Remaining estimated budget: "
+        f"{MAX_REQUEST_TOKENS - estimated_tokens}"
+    )
+
+    try:
+
+        response = strategy_model.invoke(messages)
+
+        content = (
+            strategy_content_adapter.validate_python(
+                response,
+                strict=True
+            )
+        )
+
+    except (
+        APIError,
+        OutputParserException,
+        ValidationError
+    ) as exc:
+
+        return _failed_strategy(str(exc))
+
+    return {
+        **content,
+        "status": "completed"
+    }
