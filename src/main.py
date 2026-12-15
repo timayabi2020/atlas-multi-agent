@@ -17,8 +17,11 @@ from critic_agent import run_critic, CriticResult
 
 
 class AgentState(TypedDict):
+
     query: str
     objective: WorkflowObjective
+
+    memory_context: NotRequired[str]
 
     research: NotRequired[ResearchResult]
     analysis: NotRequired[AnalysisResult]
@@ -37,21 +40,25 @@ def supervisor(
 
     context: WorkflowContext = {
         "query": state["query"],
+
         "objective": state["objective"],
 
         "research_status": (
             state["research"]["status"]
-            if "research" in state else None
+            if "research" in state
+            else None
         ),
 
         "analysis_status": (
             state["analysis"]["status"]
-            if "analysis" in state else None
+            if "analysis" in state
+            else None
         ),
 
         "strategy_status": (
             state["strategy"]["status"]
-            if "strategy" in state else None
+            if "strategy" in state
+            else None
         )
     }
 
@@ -70,7 +77,12 @@ def research_agent(state: AgentState):
     print("Research agent executing...")
 
     return {
-        "research": run_research(state["query"])
+        "research": run_research(
+            state["query"],
+            memory_context=state.get(
+                "memory_context", "[]"
+            )
+        )
     }
 
 
@@ -81,7 +93,10 @@ def analyst_agent(state: AgentState):
     return {
         "analysis": run_analysis(
             state["query"],
-            state["research"]
+            state["research"],
+            memory_context=state.get(
+                "memory_context", "[]"
+            )
         )
     }
 
@@ -94,7 +109,10 @@ def strategy_agent(state: AgentState):
         "strategy": run_strategy(
             state["query"],
             state["research"],
-            state["analysis"]
+            state["analysis"],
+            memory_context=state.get(
+                "memory_context", "[]"
+            )
         )
     }
 
@@ -116,9 +134,7 @@ def critic_agent(state: AgentState):
     print(f"Errors: {result['error_count']}")
     print(f"Warnings: {result['warning_count']}")
 
-    return {
-        "critic": result
-    }
+    return {"critic": result}
 
 
 def route_after_strategy(
@@ -126,55 +142,56 @@ def route_after_strategy(
 ) -> Literal["critic", "finish"]:
 
     if state["strategy"]["status"] == "completed":
+
         return "critic"
 
     return "finish"
 
 
-# Build workflow
+def build_workflow(checkpointer=None):
 
-workflow = StateGraph(AgentState)
+    workflow = StateGraph(AgentState)
 
-workflow.add_node("research", research_agent)
-workflow.add_node("analysis", analyst_agent)
-workflow.add_node("strategy", strategy_agent)
-workflow.add_node("critic", critic_agent)
+    workflow.add_node("research", research_agent)
+    workflow.add_node("analysis", analyst_agent)
+    workflow.add_node("strategy", strategy_agent)
+    workflow.add_node("critic", critic_agent)
 
+    for source in (
+        START,
+        "research",
+        "analysis"
+    ):
 
-# Supervisor-controlled routing
-
-for source in (START, "research", "analysis"):
+        workflow.add_conditional_edges(
+            source,
+            supervisor,
+            {
+                "research": "research",
+                "analysis": "analysis",
+                "strategy": "strategy",
+                "finish": END
+            }
+        )
 
     workflow.add_conditional_edges(
-        source,
-        supervisor,
+        "strategy",
+        route_after_strategy,
         {
-            "research": "research",
-            "analysis": "analysis",
-            "strategy": "strategy",
+            "critic": "critic",
             "finish": END
         }
     )
 
+    workflow.add_edge("critic", END)
 
-# Mandatory verification after successful strategy
-
-workflow.add_conditional_edges(
-    "strategy",
-    route_after_strategy,
-    {
-        "critic": "critic",
-        "finish": END
-    }
-)
+    return workflow.compile(
+        checkpointer=checkpointer
+    )
 
 
-# Critic is the final stage
-
-workflow.add_edge("critic", END)
-
-
-app = workflow.compile()
+# Preserve compatibility with existing automated tests.
+app = build_workflow()
 
 
 if __name__ == "__main__":
@@ -193,4 +210,5 @@ if __name__ == "__main__":
         },
         stream_mode="updates"
     ):
+
         print(event)
